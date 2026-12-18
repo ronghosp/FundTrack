@@ -131,7 +131,7 @@ var FT = (function () {
     }
     if (!out.items.length) issues.push({lv: 'wn', t: 'ไฟล์ REP ไม่มีรายการ'});
     if (issues.length > 20) { var n = issues.length; issues.splice(20); issues.push({lv: 'wn', t: '… และอีก ' + (n - 20) + ' ข้อสังเกต'}); }
-    if (!m) {   // ไม่มีรหัสในชื่อไฟล์: ใช้รหัสโครงการจาก REP No. เช่น DKTP69091400069 → KTP
+    if (!m) {   // ไม่มีรหัสในชื่อไฟล์: ใช้รหัสโครงการจาก REP No. เช่น DKTP69010100001 → KTP
       var pc = {}, best = '';
       out.items.forEach(function (x) { var q = String(x.rep).match(/^D([A-Z]{2,5})\d{6,}$/); if (q) pc[q[1]] = (pc[q[1]] || 0) + 1; });
       Object.keys(pc).forEach(function (q) { if (!best || pc[q] > pc[best]) best = q; });

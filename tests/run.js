@@ -88,7 +88,7 @@ const pz=FT.parse(M.rep({fund:'ESRD',rows:[{tran:'Z1',claim:180,paid:0,notpaid:0
 ok(pz.items[0].notpaid===180 && pz.items[0].code==='CK035' && pz.items[0].reason==='' && pz.sum.notpaid===180,'สถานะไม่ชดเชยแต่ช่องไม่ชดเชยเป็น 0 → นับไม่ชดเชย '+JSON.stringify(pz.items[0]));
 
 const blankId=w=>{w.Sheets.REP_individual.__rows.forEach((r,i)=>{if(i>8){r[3]='';r[4]='';r[5]='';r[6]='';}});return w;};
-const pk=FT.parse(blankId(M.rep({fund:'KTP',rows:[{rep:'DKTP69091400069',tran:'K1',claim:'50.0',paid:'50.0',status:'ชดเชย'},{rep:'DKTP69091400069',tran:'K2',claim:50,paid:0,status:'ไม่ชดเชย',note:'ERR006## '}]})),'test2.xlsx');
+const pk=FT.parse(blankId(M.rep({fund:'KTP',rows:[{rep:'DKTP69010100001',tran:'K1',claim:'50.0',paid:'50.0',status:'ชดเชย'},{rep:'DKTP69010100001',tran:'K2',claim:50,paid:0,status:'ไม่ชดเชย',note:'ERR006## '}]})),'test2.xlsx');
 ok(pk.fund==='KTP' && pk.items.length===2 && pk.sum.claim===100 && pk.sum.paid===50 && pk.sum.notpaid===50 && pk.items[1].code==='ERR006','HN/เลขบัตร/ชื่อว่าง + ตัวเลข 50.0 + กองทุนจาก REP No. '+JSON.stringify([pk.fund,pk.sum]));
 ok(!JSON.stringify(pk).includes('1234567890123') && !JSON.stringify(pk).includes('HN99999'),'ไม่มีข้อมูลระบุตัวในผลอ่าน');
 ok(FT.parse(M.rep({fund:'DOW',rows:[{tran:'W1',claim:100,paid:100,status:'ชดเชย'}]}),'REP_DOW.xlsx').fund==='DOW','กองทุนจากชื่อไฟล์ REP_DOW.xlsx');
