@@ -1,0 +1,8 @@
+{
+  "name": "fundtrack",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ติดตามรับเงินกองทุน รพ.ร้องกวาง — ทดสอบด้วยข้อมูลจำลอง",
+  "scripts": { "test": "node tests/run.js && node tests/web.js" },
+  "devDependencies": { "jsdom": "^24.0.0", "xlsx": "0.18.5" }
+}

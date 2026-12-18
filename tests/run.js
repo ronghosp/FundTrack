@@ -1,0 +1,146 @@
+// ทดสอบ FundTrack ด้วยข้อมูลจำลอง: node tests/run.js
+const fs=require('fs'), vm=require('vm'), path=require('path');
+const G=require('./gas'), M=require('./mock');
+const root=path.join(__dirname,'..');
+const ctx=vm.createContext(Object.assign({}, G.g));
+vm.runInContext(fs.readFileSync(path.join(root,'gas/Parse.gs'),'utf8'),ctx,{filename:'Parse.gs'});
+vm.runInContext(fs.readFileSync(path.join(root,'gas/Code.gs'),'utf8')+'\n;this.__api={setup,requestOtp,verifyOtp,setPin,unlock,whoami,loadAll,importFile,processDriveNow,deleteFile,saveFund,savePlan,saveUnits,addManual,updateManual,deleteManual,addUser,updateUser,deleteUser,resetPin,saveSettings,getAudit,logout,doPost,rows_,FT};',ctx,{filename:'Code.gs'});
+const A=ctx.__api, FT=A.FT;
+if(fs.readFileSync(path.join(root,'gas/Parse.gs'),'utf8').split('\n').slice(1).join('\n')!==fs.readFileSync(path.join(root,'parse.js'),'utf8')){console.log('✗ gas/Parse.gs ไม่ตรงกับ parse.js');process.exit(1);}
+let pass=0, fail=0;
+function ok(c,m){ if(c){pass++;} else {fail++; console.log('  ✗',m);} }
+function throws(fn,re,m){ try{fn(); ok(false,m+' (ไม่ error)');}catch(e){ ok(re.test(e.message), m+' → '+e.message); } }
+const sec=t=>console.log('•',t);
+
+sec('setup');
+const msg=A.setup(); ok(/owner@gmail.com/.test(msg),'setup admin คนแรก');
+ok(G.props().PIN_HOURS==='4' && G.props().DEVICE_DAYS==='30','ค่าเริ่มต้น PIN 4 ชม. / จำเครื่อง 30 วัน');
+ok(A.rows_('Units').length===11,'หน่วยงาน 11 หน่วย');
+
+sec('login: OTP → ตั้ง PIN → PIN');
+function login(email,pin,remember=true){
+  A.requestOtp(email); const m=G.mails[G.mails.length-1]; const code=m.subject.match(/(\d{6})$/)[1];
+  const v=A.verifyOtp(email,code,remember); const w=v.needPin?A.setPin(v.token,pin):A.unlock(v.token,pin); return {token:v.token,w};
+}
+throws(()=>A.requestOtp('x@hotmail.com'),/gmail/,'ปฏิเสธอีเมลที่ไม่ใช่ gmail');
+throws(()=>A.requestOtp('nobody@gmail.com'),/ยังไม่มีสิทธิ์/,'ปฏิเสธอีเมลที่ไม่ได้ลงทะเบียน');
+A.requestOtp('owner@gmail.com'); throws(()=>A.requestOtp('owner@gmail.com'),/รอ 1 นาที/,'กันขอ OTP ถี่');
+throws(()=>A.verifyOtp('owner@gmail.com','000000',true),/ไม่ถูกต้อง/,'OTP ผิด');
+G.cache()['otpwait_owner@gmail.com']=undefined; delete G.cache()['otpwait_owner@gmail.com'];
+const code=G.mails[G.mails.length-1].subject.match(/(\d{6})$/)[1];
+const v=A.verifyOtp('owner@gmail.com',code,true); ok(v.needPin,'ครั้งแรกต้องตั้ง PIN');
+throws(()=>A.setPin(v.token,'123456'),/ง่ายเกินไป/,'ปฏิเสธ PIN ง่าย');
+let w=A.setPin(v.token,'258147'); ok(w.state==='ok','ตั้ง PIN แล้วเข้าได้');
+const T=v.token;
+const dev=A.rows_('Devices')[0]; ok(Math.abs(Number(dev.deviceUntil)-Date.now()-30*864e5)<6e4,'จำเครื่อง 30 วัน');
+ok(Math.abs(Number(dev.sessionUntil)-Date.now()-4*36e5)<6e4,'PIN อยู่ได้ 4 ชั่วโมง');
+ok(!JSON.stringify(A.rows_('Devices')).includes(T),'ไม่เก็บ token ตรง ๆ (เก็บ hash)');
+ok(G.otpLog.length>=1 && /FundTrack/.test(G.otpLog[0][1]) && /\*\*\*/.test(G.otpLog[0][3]),'ส่ง log เข้า OTP Monitor (อีเมลปิดบัง)');
+// หมดเวลา PIN
+const d0=A.rows_('Devices')[0]; G.book.sheets.Devices.rows[d0._r-1][3]=Date.now()-1;
+throws(()=>A.loadAll(T,'',0),/AUTH_PIN/,'หมด 4 ชม. ต้องใส่ PIN');
+throws(()=>A.unlock(T,'111222'),/ไม่ถูกต้อง/,'PIN ผิด');
+w=A.unlock(T,'258147'); ok(w.state==='ok','ใส่ PIN ถูกเข้าได้');
+
+sec('ผู้ใช้งานประกัน');
+A.addUser(T,'ins@gmail.com','งานประกัน','insurance',0);
+const tIns=(function(){ delete G.cache()['otpwait_ins@gmail.com']; return login('ins@gmail.com','369258').token; })();
+const dIns=A.loadAll(tIns,'',0); ok(!!dIns.claims && !!dIns.stmRep && !dIns.users,'งานประกันเห็น dashboard แต่ไม่เห็นรายชื่อผู้ใช้');
+throws(()=>A.savePlan(tIns,2569,'X',1,0),/ไม่มีสิทธิ์/,'งานประกันตั้งเป้าไม่ได้');
+throws(()=>A.saveUnits(tIns,['A'],0),/ไม่มีสิทธิ์/,'งานประกันแก้หน่วยงานไม่ได้');
+throws(()=>A.updateManual(tIns,'x',{},0),/ไม่มีสิทธิ์/,'งานประกันแก้รายการบันทึกเองไม่ได้');
+throws(()=>A.saveSettings(tIns,{DEVICE_DAYS:30,PIN_HOURS:4,PIN_MAX:5},0),/ไม่มีสิทธิ์/,'งานประกันตั้งค่าไม่ได้');
+throws(()=>A.getAudit(tIns),/ไม่มีสิทธิ์/,'งานประกันดู log ไม่ได้');
+throws(()=>A.saveFund(tIns,{code:'X'},0),/ไม่มีสิทธิ์/,'งานประกันแก้กองทุนไม่ได้');
+throws(()=>A.deleteFile(tIns,'x',0),/ไม่มีสิทธิ์/,'งานประกันลบไฟล์ไม่ได้');
+const inbox=G.folders[G.props().FOLDER_ID]; ok(inbox.editors.includes('ins@gmail.com'),'แชร์โฟลเดอร์รับไฟล์ให้งานประกัน');
+
+sec('ตัวอ่าน REP');
+const rep1=M.rep({fund:'NAP',rows:[
+  {tran:'T001',claim:140,paid:140,status:'ชดเชย',svc:'21/04/2569'},
+  {tran:'T002',claim:140,notpaid:140,status:'ไม่ชดเชย',note:'NA001 ไม่มีสิทธิ UC',svc:'23/04/2569',right:'WEL'},
+  {tran:'T003',claim:500,paid:300,notpaid:200,status:'ชดเชย',svc:'02/05/2569'},
+  {tran:'',seq:'2',item:'ค่ายา',claim:100,paid:100,svc:'02/05/2569'},
+  {tran:'T004',claim:7,recall:7,status:'ไม่ชดเชย',stm:'เรียกคืนจากงวด X',svc:'05/10/2568'}]});
+const p1=FT.parse(rep1,'REP_individual_NAP_20260604.xlsx');
+ok(p1.kind==='REP' && p1.fund==='NAP','รู้จักไฟล์ REP และกองทุนจากชื่อไฟล์');
+ok(p1.items.length===5 && p1.sum.cases===4,'อ่านได้ 5 แถว 4 ราย');
+ok(p1.items[3].tran==='T003' && p1.items[3].seq==='2','แถวต่อเนื่องใช้ Trans ID เดิม');
+ok(p1.items[1].code==='NA001' && /ไม่มีสิทธิ/.test(p1.items[1].reason),'แยกรหัสสาเหตุไม่ชดเชย');
+ok(p1.items[4].code==='RECALL','เรียกคืนเงิน');
+ok(p1.items[0].svc==='2026-04-21' && p1.items[4].svc==='2025-10-05','แปลงวันที่ พ.ศ. → ค.ศ.');
+const leak=s=>/HN99999|1234567890123|ทดสอบ ปลอม|HN88888|9876543210987|ปลอม ทดสอบ/.test(JSON.stringify(s));
+ok(!leak(p1),'ผลอ่าน REP ไม่มี HN/PID/ชื่อ');
+const p1b=FT.parse(M.rep({fund:'CKD',subHeader:false,withName:false,rows:[{tran:'Z1',claim:50,paid:50,status:'ชดเชย'}]}),'REP_individual_CKD_x.xlsx');
+ok(p1b.kind==='REP' && p1b.items[0].claim===50 && p1b.items[0].paid===50,'REP แบบตัดหัวรอง (อ่านตามตำแหน่ง)');
+
+sec('ตัวอ่าน STM');
+const stm1=M.stm({reps:[{rep:'REPTEST01',cases:2,claim:640,recv:400},{rep:'R9',type:'ข้อมูลอุทธรณ์',cases:1,claim:100,recv:80}],
+  items:[{rep:'REPTEST01',tran:'T001',claim:140,paid:140},{rep:'REPTEST01',tran:'T003',claim:500,paid:260}], appeal:[{rep:'R9',tran:'T900',claim:100,paid:80}]});
+const p2=FT.parse(stm1,'STM_11166_OPUCS256906_01.xlsx');
+ok(p2.kind==='STM' && p2.docNo==='11166_OPUCS256906_01' && p2.period==='2026-06' && p2.fund==='UCS-OP','อ่านเลขที่เอกสาร/งวด/กองทุน');
+ok(p2.reps.length===2 && p2.sum.recv===480,'สรุปราย REP '+JSON.stringify(p2.sum));
+ok(p2.items.length===3 && p2.items.filter(i=>i.kind==='อุทธรณ์').length===1,'รายละเอียด ปกติ+อุทธรณ์');
+ok(!p2.issues.length,'ยอดรายงานพึงรับตรง '+JSON.stringify(p2.issues));
+ok(!leak(p2),'ผลอ่าน STM ไม่มี HN/PID/ชื่อ');
+ok(FT.parse({SheetNames:['a'],Sheets:{a:{__rows:[['x']]}}},'a.xlsx').kind==='','ไฟล์อื่นไม่รับ');
+
+sec('นำเข้าผ่านหน้าเว็บ + dashboard');
+let r=A.importFile(T,JSON.parse(JSON.stringify(p1)),2569);
+ok(r.result.n===5 && A.rows_('Claims').length===5,'บันทึก REP');
+ok(!leak(G.book.sheets.Claims.rows),'ชีต Claims ไม่มี HN/PID/ชื่อ');
+ok(A.rows_('Funds').some(f=>f.code==='NAP' && /ทดสอบ/.test(f.name)),'เพิ่มกองทุนใหม่อัตโนมัติ');
+r=A.importFile(T,JSON.parse(JSON.stringify(p1)),2569);
+ok(A.rows_('Claims').length===5 && r.result.replaced===5,'นำเข้าซ้ำ = แทนที่ ไม่ซ้ำซ้อน');
+r=A.importFile(T,JSON.parse(JSON.stringify(p2)),2569);
+ok(A.rows_('StmRep').length===2 && A.rows_('StmItems').length===3,'บันทึก STM');
+ok(!leak(G.book.sheets.StmItems.rows),'ชีต StmItems ไม่มี HN/PID/ชื่อ');
+const D=r.data; ok(D.fy===2569 && D.claims.rows.length===5,'dashboard ปีงบ 2569 มีครบ 5 แถว (ต.ค. 68 นับเป็นปีงบ 2569) '+D.claims.rows.length);
+const ci=D.claims.cols.indexOf('stmPaid'), ti=D.claims.cols.indexOf('tran');
+ok(D.claims.rows.find(x=>x[ti]==='T001')[ci]===140 && D.claims.rows.find(x=>x[ti]==='T002')[ci]===null,'กระทบยอดราย Trans ID');
+ok(D.stmOnly.length===1 && D.stmOnly[0].tran==='T900','STM ที่ไม่มี REP');
+throws(()=>A.importFile(T,{kind:'REP',items:[]},0),/ไม่มีรายการ/,'ปฏิเสธ REP ว่าง');
+throws(()=>A.importFile(T,{kind:'XXX'},0),/ไม่ใช่ REP/,'ปฏิเสธชนิดอื่น');
+const inj=JSON.parse(JSON.stringify(p1)); inj.items=[Object.assign({},inj.items[0],{tran:'T777',item:'=HYPERLINK("http://x")'})];
+A.importFile(T,inj,0); ok(G.quoted.includes('=HYPERLINK("http://x")'),'ข้อความขึ้นต้น = ถูกบันทึกเป็นข้อความ ไม่ใช่สูตร');
+
+sec('Drive');
+G.mkFile(inbox,'REP_individual_TLM_1.xlsx',M.rep({fund:'TLM',rows:[{tran:'D1',claim:200,paid:200,status:'ชดเชย'}]}));
+G.mkFile(inbox,'STM_11166_IPUCS256906_02',M.stm({doc:'11166_IPUCS256906_02',reps:[{rep:'R5',cases:1,claim:1000,recv:700}],items:[{rep:'R5',tran:'D1',claim:1000,paid:700}]}),'application/vnd.google-apps.spreadsheet');
+G.mkFile(inbox,'อื่น ๆ.xlsx',{SheetNames:['a'],Sheets:{a:{__rows:[['hello']]}}});
+r=A.processDriveNow(tIns,0);
+ok(r.report.processed.length===2 && r.report.errors.length===1,'Drive: สำเร็จ 2 ไม่รู้จัก 1 '+JSON.stringify(r.report.errors));
+ok(inbox.files.length===1 && inbox.sub[0].files.filter(f=>!/^_tmp_/.test(f.name)).length===2,'ย้ายไฟล์ที่ประมวลผลแล้ว ไฟล์ที่ไม่รู้จักยังอยู่');
+ok(inbox.sub[0].files.filter(f=>/^_tmp_/.test(f.name)).every(f=>f.trashed),'ลบไฟล์ชั่วคราว');
+
+sec('admin แก้ไข + log');
+A.saveFund(T,{code:'NAP',name:'HIV (NAP)',group:'UC',unit:'Lab',basis:'auto'},0);
+ok(A.rows_('Funds').find(f=>f.code==='NAP').unit==='Lab','ผูกกองทุนกับหน่วยงาน');
+A.savePlan(T,2569,'NAP',120000,0); ok(A.rows_('Plans').length===1,'ตั้งเป้ารายได้');
+A.savePlan(T,2569,'NAP','',0); ok(A.rows_('Plans').length===0,'ลบเป้า');
+A.savePlan(T,2569,'NAP',150000,0);
+let d=A.addManual(tIns,{month:'2026-03',code:'NAP',desc:'ประกันสังคม OP เดือน มี.ค.',claim:1000,recv:900},2569);
+const mid=A.rows_('Manual')[0].id; ok(d.data.manual.length===1,'งานประกันบันทึกรายรับเอง');
+throws(()=>A.deleteManual(tIns,mid,0),/ไม่มีสิทธิ์/,'งานประกันลบรายการไม่ได้');
+A.updateManual(T,mid,{month:'2026-03',code:'NAP',desc:'แก้',claim:1000,recv:950},0); ok(A.rows_('Manual')[0].recv===950,'admin แก้รายการ');
+A.saveUnits(T,['ER','OPD','Lab'],0); ok(A.rows_('Units').length===3,'แก้รายชื่อหน่วยงาน');
+throws(()=>A.saveSettings(T,{DEVICE_DAYS:30,PIN_HOURS:30,PIN_MAX:5},0),/ค่าไม่ถูกต้อง/,'ตรวจค่าตั้งค่า');
+A.saveSettings(T,{DEVICE_DAYS:30,PIN_HOURS:4,PIN_MAX:5,FOLDER_ID:''},0);
+const fid0=Object.keys(D.files||{}).length; const files=A.loadAll(T,'',2569).files; const f1=files.find(f=>f.kind==='REP'&&f.fund==='TLM');
+A.deleteFile(T,f1.id,2569); ok(!A.rows_('Claims').some(c=>c.tran==='D1'),'ลบข้อมูลไฟล์');
+throws(()=>A.updateUser(T,'owner@gmail.com','role','insurance',0),/อย่างน้อย 1 คน/,'ต้องมี admin เหลือ 1 คน');
+A.updateUser(T,'ins@gmail.com','active',false,0); ok(!inbox.editors.includes('ins@gmail.com'),'ปิดสิทธิ์ = เอาออกจากโฟลเดอร์');
+throws(()=>A.loadAll(tIns,'',0),/AUTH_OTP/,'ผู้ใช้ถูกปิดสิทธิ์เข้าไม่ได้');
+const log=A.getAudit(T); const acts=new Set(log.map(x=>x.action));
+['เข้าระบบด้วย OTP','ตั้ง PIN','PIN ผิด','เข้าใช้ด้วย PIN','นำเข้า REP','นำเข้า STM','ประมวลผลไฟล์ใน Drive','แก้กองทุน','ตั้งเป้ารายได้','บันทึกรายรับเอง','แก้รายรับที่บันทึกเอง','แก้รายชื่อหน่วยงาน','ตั้งค่า','ลบข้อมูลไฟล์','แก้ผู้ใช้','เพิ่มผู้ใช้']
+  .forEach(a=>ok(acts.has(a),'log: '+a));
+
+sec('PIN ผิดครบ 5 ครั้ง');
+for(let i=0;i<4;i++) throws(()=>A.unlock(T,'000111'),/เหลือ/,'PIN ผิดครั้งที่ '+(i+1));
+throws(()=>A.unlock(T,'000111'),/AUTH_OTP/,'ครั้งที่ 5 ต้อง OTP ใหม่');
+
+sec('doPost');
+const out=JSON.parse(A.doPost({postData:{contents:JSON.stringify({fn:'evil',args:[]})}}).getContent()); ok(!out.ok && /ไม่รู้จัก/.test(out.error),'ปฏิเสธคำสั่งที่ไม่มี');
+const o2=JSON.parse(A.doPost({postData:{contents:JSON.stringify({fn:'loadAll',args:['bad']})}}).getContent()); ok(o2.error==='AUTH_OTP','token ผิด → AUTH_OTP');
+
+console.log(`\nผ่าน ${pass} / ${pass+fail}`); process.exit(fail?1:0);
