@@ -3,7 +3,7 @@
  * ไม่อ่านคอลัมน์ HN / AN / PID / ชื่อ-สกุล — ข้อมูลที่ส่งออกจากตัวอ่านจึงไม่มีข้อมูลระบุตัวผู้ป่วย
  */
 var FT = (function () {
-  var PARSER = '1.2.0';
+  var PARSER = '1.2.1';
   var TH_M = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 
   function s(v) { return v == null ? '' : String(v).replace(/[\s\u00a0]+/g, ' ').trim(); }
@@ -101,7 +101,7 @@ var FT = (function () {
     }
     if (c.paid < 0) c.paid = col(H, /(^|\/)ชดเชย$/);
     ['rep', 'tran', 'status', 'claim', 'paid'].forEach(function (x) { if (c[x] < 0) issues.push({lv: 'er', t: 'ไม่พบคอลัมน์ ' + x + ' ในไฟล์ REP'}); });
-    var m = String(fileName || '').match(/REP[_\s-]*individual[_\s-]*([A-Za-z0-9]+)[_\s-]/i) || String(fileName || '').match(/REP[_\s-]+([A-Z]{2,6})[_\s-]/);
+    var m = String(fileName || '').match(/REP[_\s-]*individual[_\s-]*([A-Za-z0-9]+)[_\s-]/i) || String(fileName || '').match(/REP[_\s-]+([A-Z]{2,6})(?=[_\s.-]|$)/);
     var out = {kind: 'REP', parser: PARSER, file: s(fileName), fund: m ? m[1].toUpperCase() : 'ECLAIM', fundName: label(rows, /^โครงการ\s*:?/, hi),
       round: label(rows, /^รอบ\s*:?/, hi), printed: label(rows, /^วันที่จัดพิมพ์\s*:?/, hi), items: [], issues: issues};
     if (issues.length) return out;
@@ -130,6 +130,12 @@ var FT = (function () {
     }
     if (!out.items.length) issues.push({lv: 'wn', t: 'ไฟล์ REP ไม่มีรายการ'});
     if (issues.length > 20) { var n = issues.length; issues.splice(20); issues.push({lv: 'wn', t: '… และอีก ' + (n - 20) + ' ข้อสังเกต'}); }
+    if (!m) {   // ไม่มีรหัสในชื่อไฟล์: ใช้รหัสโครงการจาก REP No. เช่น DKTP69091400069 → KTP
+      var pc = {}, best = '';
+      out.items.forEach(function (x) { var q = String(x.rep).match(/^D([A-Z]{2,5})\d{6,}$/); if (q) pc[q[1]] = (pc[q[1]] || 0) + 1; });
+      Object.keys(pc).forEach(function (q) { if (!best || pc[q] > pc[best]) best = q; });
+      if (best) out.fund = best;
+    }
     out.months = Object.keys(months).sort();
     out.sum = sumRep(out.items);
     return out;

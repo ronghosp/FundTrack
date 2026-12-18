@@ -121,7 +121,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.2.0';
+const VERSION='v1.2.1';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait';
@@ -374,7 +374,7 @@ function pRecon(){
 /* ===================== หน้า: นำเข้าไฟล์ ===================== */
 function pUpload(){
   const dr=D.drive||{};
-  let h=(D.version&&D.version<'1.2.0'?'<div class="msg wn">โค้ดฝั่ง Apps Script ยังเป็นรุ่น '+esc(D.version)+' — วาง Code.gs และ Parse.gs รุ่นใหม่แล้ว Deploy เวอร์ชันใหม่ เพื่อให้จำการเลือกคอลัมน์และอ่านไฟล์ใน Drive แบบใหม่ได้</div>':'')+'<div class="card"><h3>อัปโหลดไฟล์ REP / STM จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…) และ Statement (STM_…) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
+  let h=(D.version&&D.version<'1.2.1'?'<div class="msg wn">โค้ดฝั่ง Apps Script ยังเป็นรุ่น '+esc(D.version)+' — วาง Code.gs และ Parse.gs รุ่นใหม่แล้ว Deploy เวอร์ชันใหม่ เพื่อให้จำการเลือกคอลัมน์และอ่านไฟล์ใน Drive แบบใหม่ได้</div>':'')+'<div class="card"><h3>อัปโหลดไฟล์ REP / STM จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…) และ Statement (STM_…) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
     '<div class="drop" id="drop" onclick="$(\'fin\').click()"><b>วางไฟล์ที่นี่ หรือกดเพื่อเลือกไฟล์</b><div class="hint">.xlsx / .xls</div></div><input type="file" id="fin" class="hide" multiple accept=".xlsx,.xls" onchange="readFiles(this.files);this.value=\'\'">'+
     '<div class="files" id="upq">'+upqHtml()+'</div>'+(UPQ.some(u=>u.p&&u.ok&&!u.done)?'<div class="row" style="margin-top:12px"><button class="btn" onclick="saveAll()">บันทึกทุกไฟล์ที่พร้อม</button><button class="btn gh" onclick="UPQ=[];render()">ล้างรายการ</button></div>':'')+'<div id="upm"></div></div>';
   h+='<div class="card"><h3>รับไฟล์จาก Google Drive</h3>'+(dr.ready?

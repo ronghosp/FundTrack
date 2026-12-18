@@ -31,7 +31,7 @@ function shortDim(wb,name,ref){const x=XLSX.utils.book_new();wb.SheetNames.forEa
   const buf=XLSX.CFB.write(z,{type:'buffer',fileType:'zip'});return {buf,file:new w.File([new Uint8Array(buf)],name)};}
 (async()=>{
   await tick();
-  ok(/v1\.2\.0/.test($('ver').textContent),'แสดงเลข version');
+  ok(/v1\.2\.1/.test($('ver').textContent),'แสดงเลข version');
   ok(/ต้องเข้าสู่ระบบ/.test(pageText()),'หน้าแรกให้เข้าสู่ระบบ');
   w.openAuth(); $('ae').value='owner@gmail.com'; w.sendOtp(); await tick();
   const code=G.mails[G.mails.length-1].subject.match(/(\d{6})$/)[1];
