@@ -121,7 +121,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.2.1';
+const VERSION='v1.2.2';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait';
@@ -293,8 +293,9 @@ function pDash(){
   let h='<div class="take">ปีงบ '+FY+' ข้อมูลถึง <b>'+(X.lastM?mTh(X.lastM):'—')+'</b> · ผลงานรายได้ <b>'+b0(T.actual)+' บาท</b>'+
     (T.target?' = <b>'+pc(T.actual,T.target)+'</b> ของเป้าทั้งปี ('+mb(T.target)+' ล้าน) · ควรได้ถึงเดือนนี้ '+pc(expTarget,T.target):' · ยังไม่ได้ตั้งเป้า'+(isAdmin()?' (หน้า “กองทุน หน่วยงาน เป้า”)':''))+
     '<br>ไม่ชดเชย <b>'+b0(T.notpaid)+'</b> บาท ('+pc(T.notpaid,T.claim)+' ของที่เรียกเก็บ) · รอโอน (ชดเชยตาม REP แต่ยังไม่เห็นใน STM) <b>'+b0(T.repNoStm)+'</b> บาท</div>';
+  const stmAp=r2(D.stmRep.filter(s=>/อุทธรณ์/.test(s.type)).reduce((a,s)=>a+s.recv,0));
   h+='<div class="kpis">'+kpi('ผลงานรายได้ (เทียบเป้า)',mb(T.actual)+'<small>ล้าน</small>',T.target?pc(T.actual,T.target)+' ของเป้า':'','hl')+
-    kpi('รับเงินจริงตาม STM',mb(T.stm)+'<small>ล้าน</small>',D.stmRep.length+' REP ใน STM')+
+    kpi('รับเงินจริงตาม STM',mb(T.stm)+'<small>ล้าน</small>',D.stmRep.length+' REP ใน STM'+(stmAp?' · รวมอุทธรณ์ '+b0(stmAp)+' บาท':''))+
     kpi('เรียกเก็บ (REP)',mb(T.claim)+'<small>ล้าน</small>',b0(T.n)+' ราย (Trans ID)')+
     kpi('ไม่ชดเชย',b0(T.notpaid)+'<small>บาท</small>',pc(T.notpaid,T.claim)+' ของที่เรียกเก็บ','')+
     kpi('รอโอน',b0(T.repNoStm)+'<small>บาท</small>','ชดเชยตาม REP ยังไม่อยู่ใน STM')+
@@ -395,7 +396,7 @@ function upqHtml(){return UPQ.map((u,i)=>{const p=u.p;
   if(!p)return '<div class="fbox"><b>'+esc(u.name)+'</b> <span class="hint">กำลังอ่าน…</span></div>';
   const lv={er:'er',wn:'wn',in:'in'};
   const sum=p.kind==='REP'?'REP · กองทุน <b>'+esc(p.fund)+'</b>'+(p.fundName?' ('+esc(p.fundName)+')':'')+' · '+b0(p.sum.n)+' รายการ '+b0(p.sum.cases)+' ราย · เรียกเก็บ '+b2(p.sum.claim)+' · ชดเชย '+b2(p.sum.paid)+' · ไม่ชดเชย '+b2(p.sum.notpaid)+(p.months&&p.months.length?' · เดือนบริการ '+p.months.map(mTh).join(', '):'')
-    :'STM · <b>'+esc(p.docNo)+'</b> · '+esc(p.fund)+' งวด '+mTh(p.period)+' · '+p.reps.length+' REP · '+b0(p.sum.items)+' รายการ · รับจริง '+b2(p.sum.recv);
+    :'STM · <b>'+esc(p.docNo)+'</b> · '+esc(p.fund)+' งวด '+mTh(p.period)+' · '+p.reps.length+' REP · '+b0(p.sum.items)+' รายการ · รับจริง '+b2(p.sum.recv)+(p.sum.recvAppeal?' (ปกติ '+b2(r2(p.sum.recv-p.sum.recvAppeal))+' · อุทธรณ์ '+b2(p.sum.recvAppeal)+')':'');
   return '<div class="fbox'+(u.done?' ok':'')+'"><b>'+esc(u.name)+'</b>'+(u.done?' <span class="pill r">บันทึกแล้ว</span>':'')+'<div class="mini">'+sum+'</div>'+
     (p.issues||[]).map(x=>'<div class="msg '+(lv[x.lv]||'in')+'">'+esc(x.t)+'</div>').join('')+
     (p.mapped?'<div class="msg in">อ่านตามคอลัมน์ที่เลือกเอง</div>':'')+

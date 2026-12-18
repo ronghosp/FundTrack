@@ -3,7 +3,7 @@
  * ไม่อ่านคอลัมน์ HN / AN / PID / ชื่อ-สกุล — ข้อมูลที่ส่งออกจากตัวอ่านจึงไม่มีข้อมูลระบุตัวผู้ป่วย
  */
 var FT = (function () {
-  var PARSER = '1.2.1';
+  var PARSER = '1.2.2';
   var TH_M = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 
   function s(v) { return v == null ? '' : String(v).replace(/[\s\u00a0]+/g, ' ').trim(); }
@@ -173,6 +173,7 @@ var FT = (function () {
     var out = {kind: 'STM', parser: PARSER, file: s(fileName), docNo: docNo, hcode: info.hcode, opip: info.opip, right: info.right, period: info.period,
       round: info.round, fund: (info.right || 'STM') + (info.opip ? '-' + info.opip : ''), fundName: '', reps: [], items: [], total: null, issues: issues};
     out.fundName = (info.right ? info.right + ' ' : 'STM ') + (info.opip === 'OP' ? 'ผู้ป่วยนอก' : info.opip === 'IP' ? 'ผู้ป่วยใน' : '');
+    var seenRep = {};
     wb.SheetNames.forEach(function (n) {
       var rows = rowsOf(wb, n), name = s(n);
       // สรุปราย REP
@@ -181,12 +182,17 @@ var FT = (function () {
         var H = heads(rows, hs, 3), c = {per: col(H, /^งวด$/), rep: col(H, /^REPNO\.?$/i), type: col(H, /^ประเภท$/), cases: col(H, /^ทั้งหมดที่ผ่าน/),
           claim: col(H, /^เรียกเก็บ$/), recv: col(H, /^พึงรับทั้งหมด$/), src: col(H, /^แหล่งข้อมูล$/)};
         if (c.rep < 0 || c.recv < 0) { issues.push({lv: 'wn', t: 'ชีต ' + name + ': ไม่พบคอลัมน์ REP NO. / พึงรับทั้งหมด'}); return; }
+        var dup = 0, sheetAppeal = /อุทธรณ์/.test(name);
         for (var i = hs + 3; i < rows.length; i++) {
           var r = rows[i] || [], rep = s(cell(r, c.rep));
           if (!rep || /รวม|#REF|^REPNO/i.test(rep.replace(/\s/g, '')) || /รวม/.test(s(r[0])) || s(cell(r, c.type)) === 'ประเภท') continue;
-          out.reps.push({rep: rep, type: clip(cell(r, c.type), 30) || 'ข้อมูลปกติ', stmPer: s(cell(r, c.per)), cases: num(cell(r, c.cases)),
-            claim: num(cell(r, c.claim)), recv: num(cell(r, c.recv)), src: clip(cell(r, c.src), 20)});
+          var x = {rep: rep, type: clip(cell(r, c.type), 30) || (sheetAppeal ? 'ข้อมูลอุทธรณ์' : 'ข้อมูลปกติ'), stmPer: s(cell(r, c.per)), cases: num(cell(r, c.cases)),
+            claim: num(cell(r, c.claim)), recv: num(cell(r, c.recv)), src: clip(cell(r, c.src), 20)};
+          var key = [x.rep, /อุทธรณ์/.test(x.type) ? 'A' : 'N', x.stmPer, x.cases, x.claim, x.recv].join('|');
+          if (seenRep[key] && seenRep[key] !== name) { dup++; continue; }   // แถวเดียวกันที่ซ้ำในอีกชีต (เช่น ชีตสรุปอุทธรณ์แยก) ไม่นับซ้ำ
+          seenRep[key] = name; out.reps.push(x);
         }
+        if (dup) issues.push({lv: 'in', t: 'ชีต ' + name + ': ข้ามแถวสรุปที่ซ้ำกับชีตอื่น ' + dup + ' แถว (ไม่นับซ้ำ)'});
         return;
       }
       // รายละเอียดรายราย
@@ -226,6 +232,7 @@ var FT = (function () {
     out.sum = {reps: out.reps.length, items: out.items.length, cases: out.reps.reduce(function (a, x) { return a + x.cases; }, 0),
       claim: Math.round(out.reps.reduce(function (a, x) { return a + x.claim; }, 0) * 100) / 100, recv: Math.round(recv * 100) / 100};
     var recvNormal = out.reps.filter(function (x) { return !/อุทธรณ์/.test(x.type); }).reduce(function (a, x) { return a + x.recv; }, 0);
+    out.sum.recvAppeal = Math.round((recv - recvNormal) * 100) / 100;
     if (out.total != null && Math.abs(out.total - out.sum.recv) > 1 && Math.abs(out.total - recvNormal) > 1) issues.push({lv: 'wn', t: 'ยอดรวมรายงานพึงรับ (' + out.total + ') ไม่เท่ายอดรวมรายงานสรุป (' + out.sum.recv + ')'});
     return out;
   }

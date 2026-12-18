@@ -83,6 +83,15 @@ ok(p2.reps.length===2 && p2.sum.recv===480,'สรุปราย REP '+JSON.str
 ok(p2.items.length===3 && p2.items.filter(i=>i.kind==='อุทธรณ์').length===1,'รายละเอียด ปกติ+อุทธรณ์');
 ok(!p2.issues.length,'ยอดรายงานพึงรับตรง '+JSON.stringify(p2.issues));
 ok(!leak(p2),'ผลอ่าน STM ไม่มี HN/PID/ชื่อ');
+ok(p2.sum.recvAppeal===80,'แยกยอดอุทธรณ์ '+p2.sum.recvAppeal);
+const stm2=JSON.parse(JSON.stringify(stm1)); const sumRows2=stm2.Sheets[' รายงานสรุป OP'].__rows;
+stm2.SheetNames.push(' รายงานสรุป อุทธรณ์ OP'); stm2.Sheets[' รายงานสรุป อุทธรณ์ OP']={__rows:sumRows2.filter(r=>!/^R9$|^REPTEST01$/.test(String(r[2]||''))).concat(sumRows2.filter(r=>r[2]==='R9'))};
+const p2b=FT.parse(stm2,'STM_11166_OPUCS256906_01.xlsx');
+ok(p2b.reps.length===2 && p2b.sum.recv===480 && p2b.sum.recvAppeal===80 && p2b.issues.some(x=>/ซ้ำ/.test(x.t)),'ชีตสรุปอุทธรณ์ที่ซ้ำ ไม่นับซ้ำ '+JSON.stringify([p2b.sum,p2b.issues]));
+const stm3=JSON.parse(JSON.stringify(stm1)); stm3.Sheets[' รายงานสรุป OP'].__rows=stm3.Sheets[' รายงานสรุป OP'].__rows.filter(r=>r[2]!=='R9');
+stm3.SheetNames.push(' รายงานสรุป อุทธรณ์ OP'); stm3.Sheets[' รายงานสรุป อุทธรณ์ OP']={__rows:stm1.Sheets[' รายงานสรุป OP'].__rows.filter(r=>r[2]!=='REPTEST01')};
+const p2c=FT.parse(stm3,'STM_11166_OPUCS256906_01.xlsx');
+ok(p2c.reps.length===2 && p2c.sum.recv===480 && p2c.sum.recvAppeal===80,'ชีตสรุปอุทธรณ์แยก นับครั้งเดียว '+JSON.stringify(p2c.sum));
 ok(FT.parse({SheetNames:['a'],Sheets:{a:{__rows:[['x']]}}},'a.xlsx').kind==='','ไฟล์อื่นไม่รับ');
 const pz=FT.parse(M.rep({fund:'ESRD',rows:[{tran:'Z1',claim:180,paid:0,notpaid:0,status:'ไม่ชดเชย',note:'CK035##'}]}),'REP_individual_ESRD_1.xlsx');
 ok(pz.items[0].notpaid===180 && pz.items[0].code==='CK035' && pz.items[0].reason==='' && pz.sum.notpaid===180,'สถานะไม่ชดเชยแต่ช่องไม่ชดเชยเป็น 0 → นับไม่ชดเชย '+JSON.stringify(pz.items[0]));
