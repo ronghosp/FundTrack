@@ -121,7 +121,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.1.1';
+const VERSION='v1.1.2';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait';
@@ -398,7 +398,9 @@ function upqHtml(){return UPQ.map((u,i)=>{const p=u.p;
   return '<div class="fbox'+(u.done?' ok':'')+'"><b>'+esc(u.name)+'</b>'+(u.done?' <span class="pill r">บันทึกแล้ว</span>':'')+'<div class="mini">'+sum+'</div>'+
     (p.issues||[]).map(x=>'<div class="msg '+(lv[x.lv]||'in')+'">'+esc(x.t)+'</div>').join('')+
     (!u.done&&u.ok?'<button class="btn s" style="margin-top:8px" onclick="saveOne('+i+')">บันทึกไฟล์นี้</button>':'')+(u.res?'<div class="msg ok">'+esc(u.res)+'</div>':'')+'</div>'}).join('')}
-function sheetRows(wb){const o={SheetNames:wb.SheetNames.slice(),Sheets:{}};wb.SheetNames.forEach(n=>o.Sheets[n]={__rows:XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,raw:true,defval:''})});return o}
+// ไฟล์จาก e-Claim/สปสช. หลายไฟล์บอกขนาดตาราง (dimension) ไว้แค่ส่วนหัว ทำให้อ่านไม่เห็นแถวข้อมูล → คำนวณขนาดจริงจากทุกเซลล์
+function fixRef(ws){let r=-1,c=-1;for(const k in ws){if(k[0]==='!')continue;const a=XLSX.utils.decode_cell(k);if(a.r>r)r=a.r;if(a.c>c)c=a.c}if(r>=0)ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:r,c:c}});return ws}
+function sheetRows(wb){const o={SheetNames:wb.SheetNames.slice(),Sheets:{}};wb.SheetNames.forEach(n=>o.Sheets[n]={__rows:XLSX.utils.sheet_to_json(fixRef(wb.Sheets[n]),{header:1,raw:true,defval:''})});return o}
 function readFiles(fl){
   [...fl].forEach(file=>{const u={name:file.name};UPQ.push(u);
     const fr=new FileReader();fr.onload=()=>{try{const wb=XLSX.read(new Uint8Array(fr.result),{type:'array'});const p=FT.parse(sheetRows(wb),file.name);
@@ -406,7 +408,7 @@ function readFiles(fl){
     fr.onerror=()=>{u.err='อ่านไฟล์ไม่ได้';render()};fr.readAsArrayBuffer(file)});
   render();
 }
-function saveOne(i){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY]).then(r=>{u.done=1;const x=r.result;u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'');render()}).catch(e=>{toast(e.message)})}
+function saveOne(i){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY]).then(r=>{u.done=1;const x=r.result;const ys=[...new Set((u.p.months||[u.p.period]).filter(Boolean).map(FT.fy))].filter(y=>y&&y!==FY);u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'')+(ys.length?' · ข้อมูลอยู่ในปีงบ '+ys.join(', ')+' เลือกปีงบที่มุมบนเพื่อดู':'');render()}).catch(e=>{toast(e.message)})}
 async function saveAll(){for(let i=0;i<UPQ.length;i++){const u=UPQ[i];if(u.p&&u.ok&&!u.done){try{await saveOne(i)}catch(e){break}}}}
 function procDrive(){api('processDriveNow',[TOKEN,FY]).then(r=>{const x=r.report;toast('สำเร็จ '+x.processed.length+' ไฟล์'+(x.errors.length?' · ไม่สำเร็จ '+x.errors.length:''));render()}).catch(e=>msgEl('drm',e.message))}
 

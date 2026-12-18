@@ -24,9 +24,14 @@ const v=n=>w.eval(n);
 const pageText=()=>$('page').textContent;
 function toFile(wb,name){const x=XLSX.utils.book_new();wb.SheetNames.forEach(n=>XLSX.utils.book_append_sheet(x,XLSX.utils.aoa_to_sheet(wb.Sheets[n].__rows),n.slice(0,31)));
   const buf=XLSX.write(x,{type:'array',bookType:'xlsx'});return new w.File([new Uint8Array(buf)],name);}
+// จำลองไฟล์จาก e-Claim ที่ <dimension> บอกขนาดแค่ส่วนหัว (แถวข้อมูลมีจริงแต่อยู่นอกช่วง)
+function shortDim(wb,name,ref){const x=XLSX.utils.book_new();wb.SheetNames.forEach(n=>XLSX.utils.book_append_sheet(x,XLSX.utils.aoa_to_sheet(wb.Sheets[n].__rows),n.slice(0,31)));
+  const z=XLSX.CFB.read(XLSX.write(x,{type:'buffer',bookType:'xlsx'}),{type:'buffer'});
+  const e=XLSX.CFB.find(z,'/xl/worksheets/sheet1.xml');e.content=Buffer.from(Buffer.from(e.content).toString('utf8').replace(/<dimension ref="[^"]*"/,'<dimension ref="'+ref+'"'));
+  const buf=XLSX.CFB.write(z,{type:'buffer',fileType:'zip'});return {buf,file:new w.File([new Uint8Array(buf)],name)};}
 (async()=>{
   await tick();
-  ok(/v1\.1\.1/.test($('ver').textContent),'แสดงเลข version');
+  ok(/v1\.1\.2/.test($('ver').textContent),'แสดงเลข version');
   ok(/ต้องเข้าสู่ระบบ/.test(pageText()),'หน้าแรกให้เข้าสู่ระบบ');
   w.openAuth(); $('ae').value='owner@gmail.com'; w.sendOtp(); await tick();
   const code=G.mails[G.mails.length-1].subject.match(/(\d{6})$/)[1];
@@ -46,6 +51,13 @@ function toFile(wb,name){const x=XLSX.utils.book_new();wb.SheetNames.forEach(n=>
   ok(!/HN99999|1234567890123|ปลอม/.test(JSON.stringify(v("UPQ").map(u=>u.p))),'ข้อมูลที่จะส่งไม่มี HN/PID/ชื่อ');
   await w.saveAll(); await tick(60);
   ok(v("UPQ").filter(u=>u.done).length===2,'บันทึก 2 ไฟล์');
+  ok(/ข้อมูลอยู่ในปีงบ 2569/.test($('upq').textContent),'บอกว่าข้อมูลอยู่ปีงบอื่น');
+  { const rep2=M.rep({fund:'ESRD',rows:[{tran:'E1',claim:1500,paid:1500,status:'ชดเชย',svc:'18/08/2569'},{tran:'E2',claim:180,paid:180,status:'ชดเชย',svc:'22/08/2569'},{tran:'E3',claim:180,paid:180,status:'ชดเชย',svc:'02/09/2569'}]});
+    const {buf,file:f}=shortDim(rep2,'REP_individual_ESRD_2.xlsx','A1:Z9');
+    const raw=XLSX.read(buf,{type:'buffer'});
+    ok(XLSX.utils.sheet_to_json(raw.Sheets[raw.SheetNames[0]],{header:1}).length<=9,'ไฟล์ทดสอบมี dimension สั้นจริง');
+    w.eval("UPQ=[]"); w.readFiles([f]); await tick(300);
+    const q=v("UPQ")[0]; ok(q&&q.p&&q.p.items.length===3,'อ่านไฟล์ที่ dimension สั้นได้ครบ 3 รายการ '+(q&&q.p?q.p.items.length:'-')); }
   w.eval("FY=2569"); w.loadData(); await tick(60);
   for(const p of ['dash','funds','units','notpaid','recon','upload','manual','files','setup','users','set','log']){w.go(p);await tick(60);ok(pageText().length>50,'เปิดหน้า '+p);}
   w.go('dash'); await tick();
