@@ -92,6 +92,14 @@ const stm3=JSON.parse(JSON.stringify(stm1)); stm3.Sheets[' รายงานส
 stm3.SheetNames.push(' รายงานสรุป อุทธรณ์ OP'); stm3.Sheets[' รายงานสรุป อุทธรณ์ OP']={__rows:stm1.Sheets[' รายงานสรุป OP'].__rows.filter(r=>r[2]!=='REPTEST01')};
 const p2c=FT.parse(stm3,'STM_11166_OPUCS256906_01.xlsx');
 ok(p2c.reps.length===2 && p2c.sum.recv===480 && p2c.sum.recvAppeal===80,'ชีตสรุปอุทธรณ์แยก นับครั้งเดียว '+JSON.stringify(p2c.sum));
+// รายงานพึงรับมีตารางปกติ+อุทธรณ์ และมีชีตพึงรับ/สรุปของกลุ่มผู้พิการแยกอีกชุด (ข้อมูลสมมติ)
+const stm4=JSON.parse(JSON.stringify(stm1)); const ph=['ประเภท','จำนวน REP ที่ส่ง','จำนวนราย (ผ่าน A)','ผลรวม ADJRW','จ่ายชดเชย'];
+stm4.Sheets[' รายงานพึงรับ '].__rows=[['เลขที่เอกสาร 11166_OPUCS256906_01'],['ข้อมูลปกติ'],ph,['ผู้ป่วยนอก',1,2,0,400],['','','','','รวม',400],['ข้อมูลอุทธรณ์'],ph,['ผู้ป่วยนอก',1,1,0,80],['','','','','รวม',80]];
+stm4.SheetNames.push(' รายงานพึงรับ (ผู้พิการ D1) ',' รายงานสรุป (ผู้พิการ D1) OP');
+stm4.Sheets[' รายงานพึงรับ (ผู้พิการ D1) ']={__rows:[['ข้อมูลปกติ (ผู้พิการ D1)'],ph,['ผู้ป่วยนอก',1,1,0,50],['','','','รวม',50],['ข้อมูลอุทธรณ์ (ผู้พิการ D1)'],ph,['','','','รวม',0]]};
+stm4.Sheets[' รายงานสรุป (ผู้พิการ D1) OP']={__rows:stm1.Sheets[' รายงานสรุป OP'].__rows.map(r=>r[2]==='REPTEST01'?r.map((v,j)=>j===4?1:j===5?60:j===23?50:v):r).filter(r=>r[2]!=='R9')};
+const p2d=FT.parse(stm4,'STM_11166_OPUCS256906_01.xlsx');
+ok(p2d.total===530 && p2d.sum.recv===530 && p2d.sum.recvAppeal===80 && !p2d.issues.some(x=>x.lv==='wn'),'รวมยอดพึงรับทุกตาราง ทุกชีต '+JSON.stringify([p2d.total,p2d.sum,p2d.issues]));
 ok(FT.parse({SheetNames:['a'],Sheets:{a:{__rows:[['x']]}}},'a.xlsx').kind==='','ไฟล์อื่นไม่รับ');
 const pz=FT.parse(M.rep({fund:'ESRD',rows:[{tran:'Z1',claim:180,paid:0,notpaid:0,status:'ไม่ชดเชย',note:'CK035##'}]}),'REP_individual_ESRD_1.xlsx');
 ok(pz.items[0].notpaid===180 && pz.items[0].code==='CK035' && pz.items[0].reason==='' && pz.sum.notpaid===180,'สถานะไม่ชดเชยแต่ช่องไม่ชดเชยเป็น 0 → นับไม่ชดเชย '+JSON.stringify(pz.items[0]));

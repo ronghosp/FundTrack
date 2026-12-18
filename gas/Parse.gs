@@ -4,7 +4,7 @@
  * ไม่อ่านคอลัมน์ HN / AN / PID / ชื่อ-สกุล — ข้อมูลที่ส่งออกจากตัวอ่านจึงไม่มีข้อมูลระบุตัวผู้ป่วย
  */
 var FT = (function () {
-  var PARSER = '1.2.2';
+  var PARSER = '1.2.3';
   var TH_M = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 
   function s(v) { return v == null ? '' : String(v).replace(/[\s\u00a0]+/g, ' ').trim(); }
@@ -212,14 +212,19 @@ var FT = (function () {
         }
         return;
       }
-      // รายงานพึงรับ (ยอดรวมไว้ตรวจ)
+      // รายงานพึงรับ (ยอดรวมไว้ตรวจ) — รวมทุกตาราง (ปกติ/อุทธรณ์) ทุกชีต
       if (/พึงรับ/.test(name)) {
-        var hp = findRow(rows, function (x) { return x === 'จ่ายชดเชย'; }, 20);
-        if (hp >= 0) {
-          var jc = (rows[hp] || []).map(k).indexOf('จ่ายชดเชย');
-          for (var z = hp + 1; z < rows.length; z++) { var rr = rows[z] || []; if (rr.some(function (v) { return s(v) === 'รวม'; })) { var last = rr.filter(function (v) { return s(v) !== ''; }).pop(); out.total = num(last); break; } }
-          if (out.total == null) { var t = 0; for (var y = hp + 1; y < rows.length; y++) t += num((rows[y] || [])[jc]); out.total = Math.round(t * 100) / 100; }
-        }
+        var hs = [];
+        for (var q = 0; q < rows.length; q++) if ((rows[q] || []).map(k).indexOf('จ่ายชดเชย') >= 0) hs.push(q);
+        hs.forEach(function (hp, bi) {
+          var end = bi + 1 < hs.length ? hs[bi + 1] : rows.length, jc = (rows[hp] || []).map(k).indexOf('จ่ายชดเชย'), got = null, t = 0;
+          for (var z = hp + 1; z < end; z++) {
+            var rr = rows[z] || [];
+            if (rr.some(function (v) { return s(v) === 'รวม'; })) { got = num(rr.filter(function (v) { return s(v) !== ''; }).pop()); break; }
+            t += num(rr[jc]);
+          }
+          out.total = Math.round(((out.total || 0) + (got != null ? got : t)) * 100) / 100;
+        });
       }
     });
     if (!out.reps.length && out.items.length) {   // ไม่มีชีตสรุป → สรุปจากรายละเอียด

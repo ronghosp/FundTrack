@@ -6,7 +6,7 @@
  * ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * PDPA: ตัวอ่านไฟล์ไม่เก็บ HN / AN / เลขบัตรประชาชน / ชื่อผู้ป่วย — เก็บเฉพาะ Trans ID, REP No., วันที่รับบริการ, สิทธิ, ยอดเงิน, สาเหตุ
  */
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 const TZ = 'Asia/Bangkok';
 const APP = 'ติดตามรับเงินกองทุน รพ.ร้องกวาง';
 
