@@ -121,7 +121,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.1.2';
+const VERSION='v1.2.0';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait';
@@ -374,7 +374,7 @@ function pRecon(){
 /* ===================== หน้า: นำเข้าไฟล์ ===================== */
 function pUpload(){
   const dr=D.drive||{};
-  let h='<div class="card"><h3>อัปโหลดไฟล์ REP / STM จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…) และ Statement (STM_…) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
+  let h=(D.version&&D.version<'1.2.0'?'<div class="msg wn">โค้ดฝั่ง Apps Script ยังเป็นรุ่น '+esc(D.version)+' — วาง Code.gs และ Parse.gs รุ่นใหม่แล้ว Deploy เวอร์ชันใหม่ เพื่อให้จำการเลือกคอลัมน์และอ่านไฟล์ใน Drive แบบใหม่ได้</div>':'')+'<div class="card"><h3>อัปโหลดไฟล์ REP / STM จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…) และ Statement (STM_…) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
     '<div class="drop" id="drop" onclick="$(\'fin\').click()"><b>วางไฟล์ที่นี่ หรือกดเพื่อเลือกไฟล์</b><div class="hint">.xlsx / .xls</div></div><input type="file" id="fin" class="hide" multiple accept=".xlsx,.xls" onchange="readFiles(this.files);this.value=\'\'">'+
     '<div class="files" id="upq">'+upqHtml()+'</div>'+(UPQ.some(u=>u.p&&u.ok&&!u.done)?'<div class="row" style="margin-top:12px"><button class="btn" onclick="saveAll()">บันทึกทุกไฟล์ที่พร้อม</button><button class="btn gh" onclick="UPQ=[];render()">ล้างรายการ</button></div>':'')+'<div id="upm"></div></div>';
   h+='<div class="card"><h3>รับไฟล์จาก Google Drive</h3>'+(dr.ready?
@@ -391,24 +391,54 @@ function pUpload(){
 }
 function upqHtml(){return UPQ.map((u,i)=>{const p=u.p;
   if(u.err)return '<div class="fbox"><b>'+esc(u.name)+'</b><div class="msg er">'+esc(u.err)+'</div></div>';
+  if(!p&&u.wb)return mapHtml(u,i);
   if(!p)return '<div class="fbox"><b>'+esc(u.name)+'</b> <span class="hint">กำลังอ่าน…</span></div>';
   const lv={er:'er',wn:'wn',in:'in'};
   const sum=p.kind==='REP'?'REP · กองทุน <b>'+esc(p.fund)+'</b>'+(p.fundName?' ('+esc(p.fundName)+')':'')+' · '+b0(p.sum.n)+' รายการ '+b0(p.sum.cases)+' ราย · เรียกเก็บ '+b2(p.sum.claim)+' · ชดเชย '+b2(p.sum.paid)+' · ไม่ชดเชย '+b2(p.sum.notpaid)+(p.months&&p.months.length?' · เดือนบริการ '+p.months.map(mTh).join(', '):'')
     :'STM · <b>'+esc(p.docNo)+'</b> · '+esc(p.fund)+' งวด '+mTh(p.period)+' · '+p.reps.length+' REP · '+b0(p.sum.items)+' รายการ · รับจริง '+b2(p.sum.recv);
   return '<div class="fbox'+(u.done?' ok':'')+'"><b>'+esc(u.name)+'</b>'+(u.done?' <span class="pill r">บันทึกแล้ว</span>':'')+'<div class="mini">'+sum+'</div>'+
     (p.issues||[]).map(x=>'<div class="msg '+(lv[x.lv]||'in')+'">'+esc(x.t)+'</div>').join('')+
-    (!u.done&&u.ok?'<button class="btn s" style="margin-top:8px" onclick="saveOne('+i+')">บันทึกไฟล์นี้</button>':'')+(u.res?'<div class="msg ok">'+esc(u.res)+'</div>':'')+'</div>'}).join('')}
+    (p.mapped?'<div class="msg in">อ่านตามคอลัมน์ที่เลือกเอง</div>':'')+
+    (!u.done&&u.ok?'<button class="btn s" style="margin-top:8px" onclick="saveOne('+i+')">บันทึกไฟล์นี้</button>':'')+(!u.done&&u.wb?' <button class="btn s gh" style="margin-top:8px" onclick="mapEdit('+i+')">เลือกคอลัมน์เอง</button>':'')+(u.res?'<div class="msg ok">'+esc(u.res)+'</div>':'')+'</div>'}).join('')}
 // ไฟล์จาก e-Claim/สปสช. หลายไฟล์บอกขนาดตาราง (dimension) ไว้แค่ส่วนหัว ทำให้อ่านไม่เห็นแถวข้อมูล → คำนวณขนาดจริงจากทุกเซลล์
 function fixRef(ws){let r=-1,c=-1;for(const k in ws){if(k[0]==='!')continue;const a=XLSX.utils.decode_cell(k);if(a.r>r)r=a.r;if(a.c>c)c=a.c}if(r>=0)ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:r,c:c}});return ws}
 function sheetRows(wb){const o={SheetNames:wb.SheetNames.slice(),Sheets:{}};wb.SheetNames.forEach(n=>o.Sheets[n]={__rows:XLSX.utils.sheet_to_json(fixRef(wb.Sheets[n]),{header:1,raw:true,defval:''})});return o}
 function readFiles(fl){
   [...fl].forEach(file=>{const u={name:file.name};UPQ.push(u);
     const fr=new FileReader();fr.onload=()=>{try{const wb=XLSX.read(new Uint8Array(fr.result),{type:'array'});const p=FT.parse(sheetRows(wb),file.name);
-      if(!p.kind)u.err=(p.issues[0]||{}).t||'ไม่ใช่ไฟล์ REP หรือ STM';else{p.file=file.name;u.p=p;u.ok=!(p.issues||[]).some(x=>x.lv==='er')}}catch(e){u.err='อ่านไฟล์ไม่ได้: '+em(e)}render()};
+      const W=sheetRows(wb);u.wb=W;
+      if(!p.kind||(p.kind==='REP'&&!p.items.length)){const sv=mapSaved(W);u.map=sv||FT.mapGuess(W);if(sv)mapApply(UPQ.indexOf(u),true)}
+      else{p.file=file.name;u.p=p;u.ok=!(p.issues||[]).some(x=>x.lv==='er')}}catch(e){u.err='อ่านไฟล์ไม่ได้: '+em(e)}render()};
     fr.onerror=()=>{u.err='อ่านไฟล์ไม่ได้';render()};fr.readAsArrayBuffer(file)});
   render();
 }
-function saveOne(i){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY]).then(r=>{u.done=1;const x=r.result;const ys=[...new Set((u.p.months||[u.p.period]).filter(Boolean).map(FT.fy))].filter(y=>y&&y!==FY);u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'')+(ys.length?' · ข้อมูลอยู่ในปีงบ '+ys.join(', ')+' เลือกปีงบที่มุมบนเพื่อดู':'');render()}).catch(e=>{toast(e.message)})}
+/* ---- ไฟล์รูปแบบอื่น: เลือกคอลัมน์เอง (จำการจับคู่ไว้ในเครื่องนี้ตามหัวตาราง) ---- */
+const MAPF=[['svc','วันที่รับบริการ'],['amt','จำนวนเงินที่ได้รับ/ชดเชย *'],['claim','จำนวนเงินเรียกเก็บ'],['per','งวด / เลขที่เอกสาร'],['tran','Trans ID'],['item','รายการ']];
+function mapSaved(W){return FT.mapFind(W,(D&&D.maps)||{})}
+function mapHtml(u,i){const m=u.map,W=u.wb,cols=FT.mapCols(W,m.sheet,m.head),rows=(W.Sheets[m.sheet]||{}).__rows||[];
+  const first=j=>{for(let r=m.head+1;r<Math.min(rows.length,m.head+15);r++){const v=(rows[r]||[])[j];if(v!==''&&v!=null)return String(v).slice(0,30)}return ''};
+  const sel=(f,lab)=>'<div><label>'+lab+'</label><select onchange="mapSet('+i+',\''+f+'\',this.value)">'+opt(cols.map(c=>[c.i,c.name]),m.cols[f],'— ไม่ใช้ —')+'</select>'+(m.cols[f]>=0?'<div class="hint">เช่น '+esc(first(m.cols[f]))+'</div>':'')+'</div>';
+  return '<div class="fbox"><b>'+esc(u.name)+'</b><div class="msg wn">ไม่รู้จักรูปแบบไฟล์นี้ กรุณาเลือกคอลัมน์เอง · ไม่แสดงคอลัมน์ HN เลขบัตร ชื่อ และระบบไม่อ่านคอลัมน์เหล่านี้</div>'+
+    '<div class="grid2" style="gap:0 14px;margin-top:8px">'+
+    (W.SheetNames.length>1?'<div><label>ชีต</label><select onchange="mapSet('+i+',\'sheet\',this.value)">'+opt(W.SheetNames,m.sheet)+'</select></div>':'')+
+    '<div><label>แถวหัวตาราง (แถวที่)</label><input type="number" min="1" value="'+(m.head+1)+'" onchange="mapSet('+i+',\'head\',this.value)"></div>'+
+    '<div><label>ชนิดข้อมูล</label><select onchange="mapSet('+i+',\'kind\',this.value)">'+opt([['STM','ยอดรับจริง (นับเป็นเงินที่ได้รับ เหมือน STM)'],['REP','เรียกเก็บ/ชดเชย ราย Trans ID (เหมือน REP)']],m.kind)+'</select></div>'+
+    '<div><label>รหัสกองทุน *</label><input value="'+esc(m.fund)+'" placeholder="เช่น LGO-HD" onchange="mapSet('+i+',\'fund\',this.value)"></div>'+
+    '<div><label>เดือนของยอดนี้ (ถ้าไฟล์ไม่มีงวด)</label><input type="month" value="'+esc(m.period)+'" onchange="mapSet('+i+',\'period\',this.value)"></div>'+
+    MAPF.map(([f,l])=>sel(f,l)).join('')+'</div>'+
+    '<div class="row" style="margin-top:8px"><button class="btn s" onclick="mapApply('+i+')">อ่านตามที่เลือก</button><button class="btn s gh" onclick="UPQ.splice('+i+',1);render()">ไม่นำเข้าไฟล์นี้</button></div></div>'}
+function mapSet(i,f,v){const m=UPQ[i].map;
+  if(f==='sheet'){const g=FT.mapGuess(UPQ[i].wb,v);g.fund=m.fund;g.period=m.period;UPQ[i].map=g}
+  else if(f==='head'){m.head=Math.max(0,(+v||1)-1)}
+  else if(f==='kind'||f==='fund'||f==='period'){m[f]=String(v).trim()}
+  else m.cols[f]=v===''?-1:+v;
+  render()}
+function mapApply(i,auto){const u=UPQ[i],p=FT.parseMapped(u.wb,u.name,u.map);p.file=u.name;u.p=p;u.ok=!(p.issues||[]).some(x=>x.lv==='er');
+  if(!u.ok&&auto){u.p=null;return}
+  if(u.ok&&!auto)api('saveMap',[TOKEN,FT.mapSig(u.wb,u.map),u.map]).then(r=>{if(D)D.maps=r.maps}).catch(e=>toast(e.message));
+  if(!auto)render()}
+function mapEdit(i){const u=UPQ[i];if(!u.map)u.map=FT.mapGuess(u.wb);if(u.p&&u.p.fund&&!u.map.fund)u.map.fund=u.p.fund;u.p=null;u.ok=false;render()}
+function saveOne(i){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY]).then(r=>{u.done=1;u.wb=null;const x=r.result;const ys=[...new Set((u.p.kind==='REP'?u.p.months||[]:[u.p.period]).filter(Boolean).map(FT.fy))].filter(y=>y&&y!==FY);u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'')+(ys.length?' · ข้อมูลอยู่ในปีงบ '+ys.join(', ')+' เลือกปีงบที่มุมบนเพื่อดู':'');render()}).catch(e=>{toast(e.message)})}
 async function saveAll(){for(let i=0;i<UPQ.length;i++){const u=UPQ[i];if(u.p&&u.ok&&!u.done){try{await saveOne(i)}catch(e){break}}}}
 function procDrive(){api('processDriveNow',[TOKEN,FY]).then(r=>{const x=r.report;toast('สำเร็จ '+x.processed.length+' ไฟล์'+(x.errors.length?' · ไม่สำเร็จ '+x.errors.length:''));render()}).catch(e=>msgEl('drm',e.message))}
 

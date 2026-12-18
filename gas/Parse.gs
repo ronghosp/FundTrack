@@ -4,7 +4,7 @@
  * ไม่อ่านคอลัมน์ HN / AN / PID / ชื่อ-สกุล — ข้อมูลที่ส่งออกจากตัวอ่านจึงไม่มีข้อมูลระบุตัวผู้ป่วย
  */
 var FT = (function () {
-  var PARSER = '1.0.0';
+  var PARSER = '1.2.0';
   var TH_M = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 
   function s(v) { return v == null ? '' : String(v).replace(/[\s\u00a0]+/g, ' ').trim(); }
@@ -120,6 +120,9 @@ var FT = (function () {
         svc: toDate(cell(r, c.svc)), item: item, claim: num(cell(r, c.claim)), paid: num(cell(r, c.paid)), notpaid: num(cell(r, c.notpaid)),
         extra: num(cell(r, c.extra)), recall: num(cell(r, c.recall)), status: st || lastStatus, code: code,
         reason: note.replace(/^[A-Z]{1,4}\d{2,4}\s*/, ''), stmNote: stmNote};
+      it.reason = it.reason.replace(/^[#\s]+|[#\s]+$/g, '');
+      // บางไฟล์สถานะ "ไม่ชดเชย" แต่ช่องไม่ชดเชยเป็น 0 → ใช้ เรียกเก็บ − ชดเชย
+      if (it.status === 'ไม่ชดเชย' && !it.notpaid && it.claim > it.paid) it.notpaid = Math.round((it.claim - it.paid) * 100) / 100;
       if (!it.code && it.recall > 0) { it.code = 'RECALL'; it.reason = 'เรียกคืนเงิน' + (/งวด/.test(stmNote) ? ' (ดูหมายเหตุ STM)' : ''); }
       if (!it.code && it.status === 'ไม่ชดเชย') { it.code = 'NOCODE'; it.reason = it.reason || 'ไม่ระบุสาเหตุ'; }
       if (!it.svc) issues.push({lv: 'wn', t: 'แถว ' + (i + 1) + ': อ่านวันที่รับบริการไม่ได้'});
@@ -222,15 +225,160 @@ var FT = (function () {
     return out;
   }
 
+  /* ---------- รายงานสรุปการขอเบิกชดเชย รายบุคคล (เช่น อปท. ฟอกเลือด LGO-HD70-M01) = ยอดจ่ายจริง เก็บเป็น STM ---------- */
+  function isPay(wb) {
+    for (var i = 0; i < wb.SheetNames.length; i++) {
+      var rows = rowsOf(wb, wb.SheetNames[i]), h = findRow(rows, function (x) { return x.indexOf('จ่ายชดเชยสุทธิ') === 0; }, 30);
+      if (h >= 0 && (rows[h] || []).map(k).indexOf('งวด') >= 0) return wb.SheetNames[i];
+    }
+    return '';
+  }
+  /** 'LGO-HD70-M01' → กองทุน LGO-HD, เดือนที่ 1 ของปีงบ 2570 = 2026-10 */
+  function payInfo(code) {
+    var m = String(code).toUpperCase().match(/^([A-Z]+)[-_]?([A-Z]*?)(\d{2})[-_]?M(\d{2})/);
+    if (!m || +m[4] < 1 || +m[4] > 12) return null;
+    var fyBE = 2500 + +m[3], mo = (+m[4] + 8) % 12 + 1, y = fyBE - 543 - (mo >= 10 ? 1 : 0);
+    return {right: m[1], fund: m[1] + (m[2] ? '-' + m[2] : ''), period: y + '-' + pad(mo)};
+  }
+  function parsePay(wb, fileName, sheet) {
+    var rows = rowsOf(wb, sheet), issues = [];
+    var hi = findRow(rows, function (x) { return x.indexOf('จ่ายชดเชยสุทธิ') === 0; }, 30), H = heads(rows, hi, 1);
+    var c = {per: col(H, /^งวด$/), type: col(H, /^ประเภทผู้ป่วย/), svc: col(H, /^วันที่/), paid: col(H, /^จ่ายชดเชยสุทธิ/), note: col(H, /^หมายเหตุ/)};
+    var out = {kind: 'STM', parser: PARSER, file: s(fileName), docNo: '', hcode: label(rows, /^รหัสหน่วยบริการ\s*:?/, hi), opip: '', right: '', period: '', round: '',
+      fund: '', fundName: '', reps: [], items: [], total: null, issues: issues};
+    var codes = {}, ops = {}, months = {};
+    for (var i = hi + 1; i < rows.length; i++) {
+      var r = rows[i] || [], per = s(cell(r, c.per)), paid = cell(r, c.paid);
+      if (!per || /รวม/.test(per + s(r[0])) || s(paid) === '') continue;
+      var t = s(cell(r, c.type)), op = /นอก/.test(t) ? 'OP' : /ใน/.test(t) ? 'IP' : '';
+      var it = {rep: per, tran: '', svc: toDate(cell(r, c.svc)), right: '', proj: '', claim: 0, paid: num(paid), kind: 'ปกติ', opip: op};
+      codes[per] = (codes[per] || 0) + 1; if (op) ops[op] = 1; if (it.svc) months[it.svc.slice(0, 7)] = 1;
+      out.items.push(it);
+    }
+    var list = Object.keys(codes);
+    out.docNo = list.length === 1 ? list[0] : list.join('+').slice(0, 60);
+    if (list.length > 1) issues.push({lv: 'wn', t: 'มีหลายงวดในไฟล์เดียว: ' + list.join(', ')});
+    var info = payInfo(list[0] || '');
+    if (info) { out.right = info.right; out.fund = info.fund; out.period = info.period; }
+    else {
+      var ms = Object.keys(months).sort(); out.period = ms[ms.length - 1] || '';
+      out.fund = (String(list[0] || 'PAY').toUpperCase().match(/^[A-Z]+/) || ['PAY'])[0];
+      if (list.length) issues.push({lv: 'wn', t: 'อ่านเดือนจากงวด ' + list[0] + ' ไม่ได้ — ใช้เดือนรับบริการล่าสุดแทน'});
+    }
+    var opList = Object.keys(ops); out.opip = opList.length === 1 ? opList[0] : '';
+    out.fundName = (out.right === 'LGO' ? 'อปท.' : out.right) + (/HD/.test(out.fund) ? ' ฟอกเลือด' : '') + (out.opip === 'OP' ? ' ผู้ป่วยนอก' : out.opip === 'IP' ? ' ผู้ป่วยใน' : '');
+    out.round = list.join(', ');
+    list.forEach(function (code) {
+      var its = out.items.filter(function (x) { return x.rep === code; }), v = its.reduce(function (a, x) { return a + x.paid; }, 0);
+      out.reps.push({rep: code, type: 'ข้อมูลปกติ', stmPer: code, cases: its.length, claim: 0, recv: Math.round(v * 100) / 100, src: 'รายบุคคล'});
+    });
+    if (!out.items.length) issues.push({lv: 'er', t: 'ไม่พบรายการในรายงานสรุปการขอเบิกชดเชย'});
+    out.sum = {reps: out.reps.length, items: out.items.length, cases: out.items.length, claim: 0,
+      recv: Math.round(out.reps.reduce(function (a, x) { return a + x.recv; }, 0) * 100) / 100};
+    out.months = Object.keys(months).sort();
+    return out;
+  }
+
+  /* ---------- ไฟล์รูปแบบอื่น: ผู้ใช้เลือกคอลัมน์เอง ---------- */
+  var PERSONAL = /^(HN|AN|PID|CID)$|VCTID|เลขบัตร|บัตรประชาชน|ชื่อ|สกุล|ที่อยู่|โทร/i;   // คอลัมน์ข้อมูลส่วนบุคคล: ไม่ให้เลือก ไม่อ่าน
+  function guessHead(rows) {
+    var best = -1, bn = 0;
+    for (var i = 0; i < Math.min(rows.length, 40); i++) {
+      var n = (rows[i] || []).filter(function (v) { var t = s(v); return t && isNaN(Number(t.replace(/,/g, ''))); }).length;
+      if (n > bn) { bn = n; best = i; }
+    }
+    return best;
+  }
+  /** หัวคอลัมน์ที่เลือกได้: [{i, name}] (ตัดคอลัมน์ข้อมูลส่วนบุคคลออก) */
+  function mapCols(wb, sheet, head) {
+    var r = rowsOf(wb, sheet)[head] || [], out = [];
+    for (var j = 0; j < r.length; j++) { var n = s(r[j]); if (n && !PERSONAL.test(n.replace(/\s+/g, ''))) out.push({i: j, name: n}); }
+    return out;
+  }
+  /** เดาการจับคู่จากชื่อหัวคอลัมน์ */
+  function mapGuess(wb, sheet) {
+    sheet = sheet || wb.SheetNames.filter(function (n) { return rowsOf(wb, n).length > 1; })[0] || wb.SheetNames[0];
+    var head = guessHead(rowsOf(wb, sheet)), cols = mapCols(wb, sheet, head);
+    function pick(re, not) { for (var x = 0; x < cols.length; x++) { var t = cols[x].name.replace(/\s+/g, ''); if (re.test(t) && !(not && not.test(t))) return cols[x].i; } return -1; }
+    var c = {svc: pick(/วันที่(รับบริการ|เข้ารักษา|ฟอก|ให้บริการ)|^วันที่$|date/i),
+      amt: pick(/สุทธิ|จ่ายจริง|รับจริง|ได้รับ|ชดเชย|ยอดจ่าย|พึงรับ|ยอดโอน|โอนเงิน|จำนวนเงิน/, /ไม่ชดเชย|^รอบ|^งวด|วันที่/),
+      claim: pick(/เรียกเก็บ|ขอเบิก|ยอดเบิก|^เบิก/, /^รายการ/), per: pick(/^งวด|^รอบ|เลขที่เอกสาร|^STM/i), tran: pick(/^(transid|tran_id|tranid)$/i), item: pick(/^รายการ/)};
+    if (c.svc < 0) c.svc = pick(/วันที่/);
+    return {sheet: sheet, head: head, kind: c.tran >= 0 ? 'REP' : 'STM', fund: '', period: '', cols: c};
+  }
+  /** ลายมือชื่อหัวตาราง ไว้จำการจับคู่ (ไม่มีชื่อคอลัมน์ข้อมูลส่วนบุคคล) */
+  function mapSig(wb, m) { return s(m.sheet) + '|' + mapCols(wb, m.sheet, m.head).map(function (c) { return c.name; }).join('|'); }
+  /** หาการจับคู่ที่เคยบันทึกไว้ (maps = {sig: {kind, fund, cols}}) */
+  function mapFind(wb, maps) {
+    if (!maps) return null;
+    for (var i = 0; i < wb.SheetNames.length; i++) {
+      var g = mapGuess(wb, wb.SheetNames[i]), m = maps[mapSig(wb, g)];
+      if (m) return {sheet: g.sheet, head: g.head, kind: m.kind, fund: m.fund, period: '', cols: Object.assign({}, m.cols)};
+    }
+    return null;
+  }
+  /** อ่านตามการจับคู่ m = {sheet, head, kind:'STM'|'REP', fund, period:'yyyy-MM', cols:{svc, amt, claim, per, tran, item}} */
+  function parseMapped(wb, fileName, m) {
+    var rows = rowsOf(wb, m.sheet), c = m.cols || {}, issues = [], hr = rows[m.head] || [];
+    ['svc', 'amt', 'claim', 'per', 'tran', 'item'].forEach(function (x) { if (c[x] >= 0 && PERSONAL.test(s(hr[c[x]]).replace(/\s+/g, ''))) c[x] = -1; });
+    var fund = s(m.fund).toUpperCase().replace(/[^A-Z0-9\-_]/g, '').slice(0, 20);
+    var base = {parser: PARSER, file: s(fileName), fund: fund, fundName: '', round: '', issues: issues, mapped: true};
+    if (!fund) issues.push({lv: 'er', t: 'ต้องใส่รหัสกองทุน (A-Z, 0-9, -)'});
+    if (c.amt < 0) issues.push({lv: 'er', t: 'ต้องเลือกคอลัมน์จำนวนเงิน'});
+    if (m.kind === 'REP' && c.tran < 0) issues.push({lv: 'er', t: 'แบบเรียกเก็บรายราย ต้องเลือกคอลัมน์ Trans ID'});
+    if (c.svc < 0 && !m.period) issues.push({lv: 'er', t: 'ต้องเลือกคอลัมน์วันที่ หรือระบุเดือน'});
+    var items = [], months = {}, pers = {};
+    for (var i = m.head + 1; i < rows.length; i++) {
+      var r = rows[i] || [], amt = cell(r, c.amt);
+      if (s(amt) === '' || isNaN(Number(s(amt).replace(/,/g, '')))) continue;
+      if (/รวม/.test(s(r[0]) + s(r[1]))) continue;
+      var svc = toDate(cell(r, c.svc)), per = s(cell(r, c.per)).slice(0, 40);
+      if (svc) months[svc.slice(0, 7)] = 1;
+      if (per) pers[per] = 1;
+      items.push({svc: svc, per: per, amt: num(amt), claim: c.claim >= 0 ? num(cell(r, c.claim)) : 0, tran: s(cell(r, c.tran)).slice(0, 40), item: clip(cell(r, c.item), 120)});
+    }
+    if (!items.length) issues.push({lv: 'er', t: 'ไม่พบแถวที่มีจำนวนเงิน — ตรวจแถวหัวตารางและคอลัมน์จำนวนเงิน'});
+    var ms = Object.keys(months).sort(), pl = Object.keys(pers);
+    if (m.kind === 'REP') {
+      var out = Object.assign({kind: 'REP', items: []}, base);
+      items.forEach(function (x, n) {
+        if (!x.tran) return;
+        out.items.push({rep: x.per, tran: x.tran, seq: String(n + 1), right: '', svc: x.svc || (m.period ? m.period + '-01' : ''), item: x.item, claim: x.claim || x.amt, paid: x.amt,
+          notpaid: 0, extra: 0, recall: 0, status: x.amt > 0 ? 'ชดเชย' : '', code: '', reason: '', stmNote: ''});
+      });
+      if (m.period) ms = [m.period];
+      out.months = ms; out.sum = sumRep(out.items);
+      return out;
+    }
+    var info = payInfo(pl[0] || '');
+    var o = Object.assign({kind: 'STM', docNo: '', hcode: '', opip: '', right: '', period: '', reps: [], items: [], total: null}, base);
+    o.period = m.period || (info && info.period) || ms[ms.length - 1] || '';
+    if (!o.period) issues.push({lv: 'er', t: 'ระบุเดือนของยอดนี้ไม่ได้ — กรุณาเลือกเดือน'});
+    // เลขอ้างอิงไม่ซ้ำข้ามกองทุน/เดือน: นำเข้าไฟล์เดิมซ้ำ = แทนที่ของเดิม
+    o.docNo = (fund + '-' + o.period + '-' + (pl.length ? pl.join('+') : String(fileName || '').replace(/\.[^.]+$/, ''))).replace(/[^\w\-+ ก-๙]/g, '').slice(0, 60);
+    o.round = pl.join(', ');
+    var g = {};
+    items.forEach(function (x) { var k2 = x.per || o.docNo; g[k2] = g[k2] || {rep: k2, type: 'ข้อมูลปกติ', stmPer: x.per, cases: 0, claim: 0, recv: 0, src: 'จับคู่เอง'};
+      g[k2].cases++; g[k2].claim += x.claim; g[k2].recv += x.amt;
+      o.items.push({rep: k2, tran: x.tran, svc: x.svc, right: '', proj: '', claim: x.claim, paid: x.amt, kind: 'ปกติ', opip: ''}); });
+    o.reps = Object.keys(g).map(function (k2) { g[k2].claim = Math.round(g[k2].claim * 100) / 100; g[k2].recv = Math.round(g[k2].recv * 100) / 100; return g[k2]; });
+    o.sum = {reps: o.reps.length, items: o.items.length, cases: o.items.length, claim: Math.round(o.reps.reduce(function (a, x) { return a + x.claim; }, 0) * 100) / 100,
+      recv: Math.round(o.reps.reduce(function (a, x) { return a + x.recv; }, 0) * 100) / 100};
+    o.months = ms;
+    return o;
+  }
+
   /** อ่านไฟล์ — คืน {kind:'REP'|'STM'|'', ...} */
   function parse(wb, fileName) {
     if (!wb || !wb.SheetNames || !wb.SheetNames.length) return {kind: '', file: s(fileName), issues: [{lv: 'er', t: 'ไฟล์ว่าง'}]};
     var rs = isRep(wb);
     if (rs) return parseRep(wb, fileName, rs);
     if (isStm(wb)) return parseStm(wb, fileName);
-    return {kind: '', file: s(fileName), issues: [{lv: 'er', t: 'ไม่รู้จักรูปแบบไฟล์ (รองรับ REP แบบ INDIVIDUAL และ STM ของ สปสช.)'}]};
+    var ps = isPay(wb);
+    if (ps) return parsePay(wb, fileName, ps);
+    return {kind: '', file: s(fileName), issues: [{lv: 'er', t: 'ไม่รู้จักรูปแบบไฟล์ (รองรับ REP แบบ INDIVIDUAL, STM และรายงานสรุปการขอเบิกชดเชยรายบุคคล ของ สปสช.)'}]};
   }
 
-  return {PARSER: PARSER, parse: parse, toDate: toDate, num: num, fy: fy, thMonth: thMonth, heads: heads, docInfo: docInfo, TH_M: TH_M};
+  return {PARSER: PARSER, parse: parse, toDate: toDate, num: num, fy: fy, thMonth: thMonth, heads: heads, docInfo: docInfo, payInfo: payInfo, mapGuess: mapGuess, mapCols: mapCols, mapSig: mapSig, mapFind: mapFind, parseMapped: parseMapped, TH_M: TH_M};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = FT;

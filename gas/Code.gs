@@ -6,7 +6,7 @@
  * ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * PDPA: ตัวอ่านไฟล์ไม่เก็บ HN / AN / เลขบัตรประชาชน / ชื่อผู้ป่วย — เก็บเฉพาะ Trans ID, REP No., วันที่รับบริการ, สิทธิ, ยอดเงิน, สาเหตุ
  */
-const VERSION = '1.1.1';
+const VERSION = '1.2.0';
 const TZ = 'Asia/Bangkok';
 const APP = 'ติดตามรับเงินกองทุน รพ.ร้องกวาง';
 
@@ -67,7 +67,7 @@ function doGet() {
 /* ---------- JSON API ---------- */
 function doPost(e) {
   const API = {requestOtp, verifyOtp, setPin, unlock, whoami, logout, forgetDevice, loadAll, getAudit,
-    importFile, processDriveNow, deleteFile, saveFund, deleteFund, saveUnits, savePlan, addManual, updateManual, deleteManual,
+    importFile, saveMap, processDriveNow, deleteFile, saveFund, deleteFund, saveUnits, savePlan, addManual, updateManual, deleteManual,
     addUser, updateUser, deleteUser, resetPin, saveSettings, forceLogoutAll};
   let out;
   try {
@@ -232,7 +232,7 @@ function boot_(u, fy){
   const out = {me:{email:u.email,name:u.name,role:u.role}, version:VERSION, parser:FT.PARSER,
     settings:{DEVICE_DAYS:C.DEVICE_DAYS, PIN_HOURS:C.PIN_HOURS, PIN_MAX:C.PIN_MAX, FOLDER_ID:PropertiesService.getScriptProperties().getProperty('FOLDER_ID')||''},
     funds: funds_(), units: rows_('Units').sort((a,b)=>num_(a.ord)-num_(b.ord)).map(x=>str_(x.name)),
-    files: files_().slice(0, 400), drive: driveInfo_()};
+    files: files_().slice(0, 400), drive: driveInfo_(), maps: maps_()};
   // ---------- dashboard ปีงบที่เลือก: ผู้บริหารและงานประกันเห็นเหมือนกัน (งานประกันดูอย่างเดียว) ----------
   const claimsAll = rows_('Claims'), stmItems = rows_('StmItems'), stmRep = rows_('StmRep');
   const fys = {}; [curFy_()].forEach(y=>fys[y]=1);
@@ -288,7 +288,7 @@ function clean_(p){
     o.right = txt_(p.right,6).toUpperCase(); o.opip = /^(OP|IP)$/.test(p.opip)?p.opip:'';
     o.reps = (Array.isArray(p.reps)?p.reps:[]).slice(0,5000).map(x=>({rep:txt_(x.rep,40), type:txt_(x.type,30), cases:num_(x.cases), claim:num_(x.claim), recv:num_(x.recv), src:txt_(x.src,20)}));
     o.items = (Array.isArray(p.items)?p.items:[]).slice(0,60000).map(x=>({rep:txt_(x.rep,40), tran:txt_(x.tran,40), svc:isDate_(x.svc)?str_(x.svc):'', right:txt_(x.right,10).toUpperCase(),
-      proj:txt_(x.proj,20), claim:num_(x.claim), paid:num_(x.paid), kind:txt_(x.kind,12)})).filter(x=>x.tran);
+      proj:txt_(x.proj,20), claim:num_(x.claim), paid:num_(x.paid), kind:txt_(x.kind,12)})).filter(x=>x.tran || x.paid || x.svc);   // รายงานบางแบบไม่มี Trans ID (เช่น อปท.) เก็บยอดรายรายไว้
     if (!o.reps.length) err_('ไฟล์ STM ไม่มียอดสรุป');
   }
   return o;
@@ -336,6 +336,24 @@ function importFile(token, parsed, fy){
   const u = auth_(token,['admin','insurance']);
   const p = clean_(parsed);
   return lock_(()=>({ok:true, result:importCore_(u.email,'หน้าเว็บ',p), data:boot_(u,fy)}));
+}
+/* ---------- การจับคู่คอลัมน์ของไฟล์รูปแบบอื่น (ใช้ทั้งหน้าเว็บและไฟล์ใน Drive) ---------- */
+function maps_(){ try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('MAPS')||'{}'); } catch(e){ return {}; } }
+function saveMap(token, sig, m){
+  const u = auth_(token,['admin','insurance']);
+  sig = str_(sig).slice(0,1500); if (!sig || !m) err_('ข้อมูลการจับคู่ไม่ครบ');
+  const fund = txt_(m.fund,20).toUpperCase().replace(/[^A-Z0-9\-_]/g,''); if (!fund) err_('ต้องมีรหัสกองทุน');
+  const cols = {}; ['svc','amt','claim','per','tran','item'].forEach(k=>{ const v = Number(m.cols && m.cols[k]); cols[k] = Number.isInteger(v) && v>=0 && v<500 ? v : -1; });
+  if (cols.amt < 0) err_('ต้องเลือกคอลัมน์จำนวนเงิน');
+  const o = {kind: m.kind==='REP'?'REP':'STM', fund:fund, cols:cols, by:u.email, ts:nowTxt_()};
+  return lock_(()=>{
+    const all = maps_(); all[sig] = o;
+    const keys = Object.keys(all); if (keys.length > 40) keys.sort((a,b)=>String(all[a].ts).localeCompare(String(all[b].ts))).slice(0, keys.length-40).forEach(k=>delete all[k]);
+    let txt = JSON.stringify(all); while (txt.length > 8500 && Object.keys(all).length > 1) { delete all[Object.keys(all).sort((a,b)=>String(all[a].ts).localeCompare(String(all[b].ts)))[0]]; txt = JSON.stringify(all); }
+    PropertiesService.getScriptProperties().setProperty('MAPS', txt);
+    audit_(u.email,'บันทึกการจับคู่คอลัมน์', o.kind+' '+fund+' · '+sig.split('|')[0]);
+    return {ok:true, maps:all};
+  });
 }
 function deleteFile(token, id, fy){
   const u = auth_(token,['admin']); id = str_(id);
@@ -534,8 +552,10 @@ function processDrive_(by){
   files.slice(0, MAX_PER_RUN).forEach(f=>{
     const name = f.getName();
     try {
-      const p = FT.parse(readBook_(f), name);
-      if (!p.kind) { rep.errors.push({file:name, error:(p.issues[0]||{}).t||'ไม่รู้จักรูปแบบไฟล์'}); return; }
+      const wb = readBook_(f);
+      let p = FT.parse(wb, name);
+      if (!p.kind || (p.kind==='REP' && !p.items.length)) { const m = FT.mapFind(wb, maps_()); if (m) p = FT.parseMapped(wb, name, m); }
+      if (!p.kind) { rep.errors.push({file:name, error:((p.issues[0]||{}).t||'ไม่รู้จักรูปแบบไฟล์')+' — อัปโหลดไฟล์นี้ที่หน้าเว็บแล้วเลือกคอลัมน์ 1 ครั้ง ไฟล์รูปแบบเดียวกันใน Drive จะอ่านได้เอง'}); return; }
       const bad = (p.issues||[]).filter(x=>x.lv==='er'); if (bad.length) { rep.errors.push({file:name, error:bad.map(x=>x.t).join(' · ')}); return; }
       const r = importCore_(by, 'Google Drive', clean_(p));
       rep.processed.push({file:name, kind:r.kind, fund:r.fund, n:r.n, replaced:r.replaced, paid:r.paid});

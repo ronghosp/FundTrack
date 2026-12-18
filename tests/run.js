@@ -4,7 +4,7 @@ const G=require('./gas'), M=require('./mock');
 const root=path.join(__dirname,'..');
 const ctx=vm.createContext(Object.assign({}, G.g));
 vm.runInContext(fs.readFileSync(path.join(root,'gas/Parse.gs'),'utf8'),ctx,{filename:'Parse.gs'});
-vm.runInContext(fs.readFileSync(path.join(root,'gas/Code.gs'),'utf8')+'\n;this.__api={setup,requestOtp,verifyOtp,setPin,unlock,whoami,loadAll,importFile,processDriveNow,deleteFile,saveFund,savePlan,saveUnits,addManual,updateManual,deleteManual,addUser,updateUser,deleteUser,resetPin,saveSettings,getAudit,logout,doPost,rows_,FT};',ctx,{filename:'Code.gs'});
+vm.runInContext(fs.readFileSync(path.join(root,'gas/Code.gs'),'utf8')+'\n;this.__api={setup,requestOtp,verifyOtp,setPin,unlock,whoami,loadAll,importFile,saveMap,processDriveNow,deleteFile,saveFund,savePlan,saveUnits,addManual,updateManual,deleteManual,addUser,updateUser,deleteUser,resetPin,saveSettings,getAudit,logout,doPost,rows_,FT};',ctx,{filename:'Code.gs'});
 const A=ctx.__api, FT=A.FT;
 if(fs.readFileSync(path.join(root,'gas/Parse.gs'),'utf8').split('\n').slice(1).join('\n')!==fs.readFileSync(path.join(root,'parse.js'),'utf8')){console.log('✗ gas/Parse.gs ไม่ตรงกับ parse.js');process.exit(1);}
 let pass=0, fail=0;
@@ -84,6 +84,26 @@ ok(p2.items.length===3 && p2.items.filter(i=>i.kind==='อุทธรณ์').l
 ok(!p2.issues.length,'ยอดรายงานพึงรับตรง '+JSON.stringify(p2.issues));
 ok(!leak(p2),'ผลอ่าน STM ไม่มี HN/PID/ชื่อ');
 ok(FT.parse({SheetNames:['a'],Sheets:{a:{__rows:[['x']]}}},'a.xlsx').kind==='','ไฟล์อื่นไม่รับ');
+const pz=FT.parse(M.rep({fund:'ESRD',rows:[{tran:'Z1',claim:180,paid:0,notpaid:0,status:'ไม่ชดเชย',note:'CK035##'}]}),'REP_individual_ESRD_1.xlsx');
+ok(pz.items[0].notpaid===180 && pz.items[0].code==='CK035' && pz.items[0].reason==='' && pz.sum.notpaid===180,'สถานะไม่ชดเชยแต่ช่องไม่ชดเชยเป็น 0 → นับไม่ชดเชย '+JSON.stringify(pz.items[0]));
+
+sec('ตัวอ่าน รายงานสรุปการขอเบิกชดเชย (อปท. ฟอกเลือด)');
+const pay1=M.pay({rows:[{paid:2712,svc:'16/09/2026'},{paid:2356,svc:'18/09/2026'},{paid:2000,svc:'21/10/2026'}]});
+const p3=FT.parse(pay1,'LGO-HD70-M01.xlsx');
+ok(p3.kind==='STM' && p3.docNo==='LGO-HD70-M01' && p3.fund==='LGO-HD' && p3.right==='LGO' && p3.opip==='OP' && p3.period==='2026-10','อ่านงวด/กองทุน '+JSON.stringify([p3.kind,p3.docNo,p3.fund,p3.period]));
+ok(p3.reps.length===1 && p3.sum.recv===7068 && p3.sum.cases===3 && p3.items.length===3,'ยอดจ่ายรวม '+JSON.stringify(p3.sum));
+ok(!leak(p3),'ผลอ่านไม่มี HN/PID/ชื่อ');
+const odd1=M.odd([{svc:'05/11/2569',claim:1000,paid:900},{svc:'12/11/2569',claim:500,paid:500}]);
+ok(FT.parse(odd1,'odd.xlsx').kind==='','ไฟล์รูปแบบอื่น อ่านอัตโนมัติไม่ได้');
+const g1=FT.mapGuess(odd1);
+ok(g1.head===2 && g1.cols.svc===4 && g1.cols.amt===7 && g1.cols.claim===6 && g1.cols.per===5 && g1.cols.tran===-1 && g1.kind==='STM','เดาแถวหัวและคอลัมน์ '+JSON.stringify(g1));
+ok(!FT.mapCols(odd1,g1.sheet,g1.head).some(c=>/HN|ชื่อ|เลขบัตร/.test(c.name)),'ไม่ให้เลือกคอลัมน์ HN/ชื่อ/เลขบัตร');
+g1.fund='test-fund'; let pm=FT.parseMapped(odd1,'odd.xlsx',g1);
+ok(pm.issues.some(x=>x.lv==='er')===false && pm.fund==='TEST-FUND' && pm.sum.recv===1400 && pm.sum.claim===1500 && pm.period==='2026-11' && pm.mapped,'อ่านตามคอลัมน์ที่เลือก '+JSON.stringify([pm.sum,pm.period,pm.issues]));
+ok(!leak(pm),'ผลอ่านแบบเลือกคอลัมน์ไม่มี HN/PID/ชื่อ');
+const g2=JSON.parse(JSON.stringify(g1)); g2.cols.amt=1; ok(FT.parseMapped(odd1,'odd.xlsx',g2).issues.some(x=>/จำนวนเงิน/.test(x.t)),'เลือกคอลัมน์ HN มาเป็นจำนวนเงินไม่ได้');
+const g3=JSON.parse(JSON.stringify(g1)); g3.fund=''; ok(FT.parseMapped(odd1,'odd.xlsx',g3).issues.some(x=>/รหัสกองทุน/.test(x.t)),'ต้องมีรหัสกองทุน');
+ok(JSON.stringify(FT.payInfo('LGO-HD70-M04'))==='{"right":"LGO","fund":"LGO-HD","period":"2027-01"}' && FT.payInfo('LGO-HD69-M12').period==='2026-09','แปลงงวด M01–M12 เป็นเดือน');
 
 sec('นำเข้าผ่านหน้าเว็บ + dashboard');
 let r=A.importFile(T,JSON.parse(JSON.stringify(p1)),2569);
@@ -99,6 +119,13 @@ const D=r.data; ok(D.fy===2569 && D.claims.rows.length===5,'dashboard ปีง�
 const ci=D.claims.cols.indexOf('stmPaid'), ti=D.claims.cols.indexOf('tran');
 ok(D.claims.rows.find(x=>x[ti]==='T001')[ci]===140 && D.claims.rows.find(x=>x[ti]==='T002')[ci]===null,'กระทบยอดราย Trans ID');
 ok(D.stmOnly.length===1 && D.stmOnly[0].tran==='T900','STM ที่ไม่มี REP');
+r=A.importFile(T,JSON.parse(JSON.stringify(p3)),2570);
+ok(r.result.kind==='STM' && r.data.stmRep.some(x=>x.fund==='LGO-HD' && x.recv===7068) && A.rows_('Funds').some(f=>f.code==='LGO-HD'),'บันทึกรายงาน อปท. เป็นยอดรับจริง ปีงบ 2570');
+ok(!leak(G.book.sheets.StmRep.rows) && !leak(G.book.sheets.StmItems.rows),'ชีตไม่มี HN/PID/ชื่อ');
+r=A.importFile(T,JSON.parse(JSON.stringify(pm)),2570);
+ok(r.result.kind==='STM' && A.rows_('StmRep').some(x=>x.fund==='TEST-FUND' && Number(x.recv)===1400),'บันทึกไฟล์ที่เลือกคอลัมน์เอง');
+throws(()=>A.saveMap(T,'x',{fund:'',cols:{amt:1}}),/รหัสกองทุน/,'saveMap ต้องมีกองทุน');
+const sm=A.saveMap(T,FT.mapSig(odd1,g1),g1); ok(sm.ok && Object.keys(sm.maps).length===1 && A.loadAll(T,2570).maps,'บันทึกการจับคู่ไว้ที่เซิร์ฟเวอร์');
 throws(()=>A.importFile(T,{kind:'REP',items:[]},0),/ไม่มีรายการ/,'ปฏิเสธ REP ว่าง');
 throws(()=>A.importFile(T,{kind:'XXX'},0),/ไม่ใช่ REP/,'ปฏิเสธชนิดอื่น');
 const inj=JSON.parse(JSON.stringify(p1)); inj.items=[Object.assign({},inj.items[0],{tran:'T777',item:'=HYPERLINK("http://x")'})];
@@ -108,9 +135,12 @@ sec('Drive');
 G.mkFile(inbox,'REP_individual_TLM_1.xlsx',M.rep({fund:'TLM',rows:[{tran:'D1',claim:200,paid:200,status:'ชดเชย'}]}));
 G.mkFile(inbox,'STM_11166_IPUCS256906_02',M.stm({doc:'11166_IPUCS256906_02',reps:[{rep:'R5',cases:1,claim:1000,recv:700}],items:[{rep:'R5',tran:'D1',claim:1000,paid:700}]}),'application/vnd.google-apps.spreadsheet');
 G.mkFile(inbox,'อื่น ๆ.xlsx',{SheetNames:['a'],Sheets:{a:{__rows:[['hello']]}}});
+G.mkFile(inbox,'โอนรอบใหม่.xlsx',M.odd([{svc:'01/12/2569',claim:300,paid:250}]));
 r=A.processDriveNow(tIns,0);
-ok(r.report.processed.length===2 && r.report.errors.length===1,'Drive: สำเร็จ 2 ไม่รู้จัก 1 '+JSON.stringify(r.report.errors));
-ok(inbox.files.length===1 && inbox.sub[0].files.filter(f=>!/^_tmp_/.test(f.name)).length===2,'ย้ายไฟล์ที่ประมวลผลแล้ว ไฟล์ที่ไม่รู้จักยังอยู่');
+ok(r.report.processed.length===3 && r.report.errors.length===1,'Drive: สำเร็จ 3 (รวมไฟล์ที่จำการจับคู่ไว้) ไม่รู้จัก 1 '+JSON.stringify(r.report));
+ok(/เลือกคอลัมน์/.test(r.report.errors[0].error),'Drive แนะนำให้เลือกคอลัมน์ที่หน้าเว็บ');
+ok(A.rows_('StmRep').some(x=>x.fund==='TEST-FUND' && Number(x.recv)===250) && A.rows_('StmRep').some(x=>x.fund==='TEST-FUND' && Number(x.recv)===1400),'Drive อ่านไฟล์รูปแบบเดิมด้วยการจับคู่ที่บันทึกไว้ (ไม่ทับเดือนอื่น)');
+ok(inbox.files.length===1 && inbox.sub[0].files.filter(f=>!/^_tmp_/.test(f.name)).length===3,'ย้ายไฟล์ที่ประมวลผลแล้ว ไฟล์ที่ไม่รู้จักยังอยู่');
 ok(inbox.sub[0].files.filter(f=>/^_tmp_/.test(f.name)).every(f=>f.trashed),'ลบไฟล์ชั่วคราว');
 
 sec('admin แก้ไข + log');

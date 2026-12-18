@@ -31,7 +31,7 @@ function shortDim(wb,name,ref){const x=XLSX.utils.book_new();wb.SheetNames.forEa
   const buf=XLSX.CFB.write(z,{type:'buffer',fileType:'zip'});return {buf,file:new w.File([new Uint8Array(buf)],name)};}
 (async()=>{
   await tick();
-  ok(/v1\.1\.2/.test($('ver').textContent),'แสดงเลข version');
+  ok(/v1\.2\.0/.test($('ver').textContent),'แสดงเลข version');
   ok(/ต้องเข้าสู่ระบบ/.test(pageText()),'หน้าแรกให้เข้าสู่ระบบ');
   w.openAuth(); $('ae').value='owner@gmail.com'; w.sendOtp(); await tick();
   const code=G.mails[G.mails.length-1].subject.match(/(\d{6})$/)[1];
@@ -58,6 +58,20 @@ function shortDim(wb,name,ref){const x=XLSX.utils.book_new();wb.SheetNames.forEa
     ok(XLSX.utils.sheet_to_json(raw.Sheets[raw.SheetNames[0]],{header:1}).length<=9,'ไฟล์ทดสอบมี dimension สั้นจริง');
     w.eval("UPQ=[]"); w.readFiles([f]); await tick(300);
     const q=v("UPQ")[0]; ok(q&&q.p&&q.p.items.length===3,'อ่านไฟล์ที่ dimension สั้นได้ครบ 3 รายการ '+(q&&q.p?q.p.items.length:'-')); }
+  { // ไฟล์รูปแบบอื่น → เลือกคอลัมน์เอง
+    const odd=M.odd([{svc:'05/11/2569',claim:1000,paid:900},{svc:'12/11/2569',claim:500,paid:500}]);
+    w.eval("UPQ=[]"); w.readFiles([toFile(odd,'โอนเงิน.xlsx')]); await tick(300);
+    ok(/เลือกคอลัมน์เอง/.test($('upq').textContent) && $('upq').querySelectorAll('select').length>=6,'ไฟล์ไม่รู้จัก → ขึ้นหน้าจับคู่คอลัมน์');
+    ok(![...$('upq').querySelectorAll('option')].some(o=>/HN|ชื่อผู้ป่วย|เลขบัตร/.test(o.textContent)) && !/HN99999|1234567890123|ปลอม/.test($('upq').innerHTML),'หน้าจับคู่ไม่แสดงคอลัมน์/ค่า HN ชื่อ เลขบัตร');
+    w.mapApply(0); await tick(); ok(/รหัสกองทุน/.test($('upq').textContent) && !v("UPQ")[0].ok,'ยังไม่ใส่กองทุน → แจ้งเตือน');
+    w.mapEdit(0); w.mapSet(0,'fund','odd-fund'); w.mapApply(0); await tick(120);
+    const q=v("UPQ")[0]; ok(q.ok && q.p.fund==='ODD-FUND' && q.p.sum.recv===1400 && q.p.mapped,'อ่านตามที่เลือก '+JSON.stringify(q.p&&q.p.sum));
+    ok(v("D").maps && Object.keys(v("D").maps).length===1,'จำการจับคู่ไว้ที่เซิร์ฟเวอร์');
+    ok(!/HN99999|1234567890123|ปลอม/.test(JSON.stringify(q.p)),'ข้อมูลที่จะส่งไม่มี HN/PID/ชื่อ');
+    await w.saveOne(0); await tick(60); ok(v("UPQ")[0].done,'บันทึกไฟล์ที่เลือกคอลัมน์เอง');
+    w.eval("UPQ=[]"); w.readFiles([toFile(M.odd([{svc:'03/12/2569',claim:200,paid:200}]),'โอนเงิน2.xlsx')]); await tick(300);
+    const q2=v("UPQ")[0]; ok(q2.p && q2.p.mapped && q2.ok && q2.p.sum.recv===200,'ไฟล์รูปแบบเดิมครั้งต่อไป อ่านได้เองตามที่จำไว้');
+    w.eval("UPQ=[]"); }
   w.eval("FY=2569"); w.loadData(); await tick(60);
   for(const p of ['dash','funds','units','notpaid','recon','upload','manual','files','setup','users','set','log']){w.go(p);await tick(60);ok(pageText().length>50,'เปิดหน้า '+p);}
   w.go('dash'); await tick();
@@ -72,7 +86,7 @@ function shortDim(wb,name,ref){const x=XLSX.utils.book_new();wb.SheetNames.forEa
   w.go('users'); await tick(); $('ue').value='ins@gmail.com'; $('unm').value='ประกัน'; w.addUser(); await tick(60); ok(v("D").users.length===2,'เพิ่มผู้ใช้');
   w.eval("LOG=null"); w.go('log'); await tick(80); ok(/นำเข้า REP/.test(pageText()) && /ตั้งเป้ารายได้/.test(pageText()),'หน้า log');
   w.go('set'); await tick(); $('sH').value='30'; w.saveSet(); await tick(); ok(/ค่าไม่ถูกต้อง/.test($('sm2').textContent),'ตรวจค่าตั้งค่า');
-  w.go('files'); await tick(); const fid=v("D").files[0].id; w.delFile(fid,'x'); await tick(60); ok(v("D").files.length===1,'ลบไฟล์');
+  w.go('files'); await tick(); const nf=v("D").files.length, fid=v("D").files[0].id; w.delFile(fid,'x'); await tick(60); ok(v("D").files.length===nf-1 && !v("D").files.some(f=>f.id===fid),'ลบไฟล์');
   // ผู้ใช้งานประกัน: เห็น dashboard แต่ไม่มีเมนูผู้ดูแล/ปุ่มลบ
   w.logout(); await tick(60); w.forgotPin(); await tick();
   $('ae').value='ins@gmail.com'; w.sendOtp(); await tick();
