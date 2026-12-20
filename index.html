@@ -121,7 +121,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.4.0';
+const VERSION='v1.5.0';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait',SMF='yoy';
@@ -396,7 +396,7 @@ function pSmt(){
     kpi('ชะลอการโอน',b2(sm(L,'hold'))+'<small>บาท</small>',L.filter(x=>x.hold).length+' รายการ')+
     kpi('หักจากยอดโอน',b2(sm(L,'deduct'))+'<small>บาท</small>',L.filter(x=>x.deduct).length+' รายการ')+
     kpi('เงินรอหักกลบ',b2(sm(L,'wait'))+'<small>บาท</small>',L.filter(x=>x.wait).length+' รายการ')+'</div>';
-  const tabs=[['yoy','เทียบปีก่อน / คาดการณ์'],['match','เทียบงวด STM/REP'],['none','ยังไม่เห็นเงินโอน'],['nomatch','SMT ไม่มีในระบบ'],['follow','ชะลอ / หัก / รอหักกลบ'],['fund','รายกองทุน'],['list','รายการโอนทั้งหมด']];
+  const tabs=[['yoy','เทียบ 3 ปี / คาดการณ์'],['match','เทียบงวด STM/REP'],['none','ยังไม่เห็นเงินโอน'],['nomatch','SMT ไม่มีในระบบ'],['follow','ชะลอ / หัก / รอหักกลบ'],['fund','รายกองทุน'],['list','รายการโอนทั้งหมด']];
   h+='<div class="card"><div class="seg" style="margin-bottom:10px;flex-wrap:wrap">'+tabs.map(([k,l])=>'<button class="'+(SMF===k?'on':'')+'" onclick="SMF=\''+k+'\';render()">'+l+'</button>').join('')+'</div>';
   const tb=(head,list,row,note)=>(note?'<p class="sub">'+note+'</p>':'')+'<div class="scroll h"><table><thead><tr>'+head+'</tr></thead><tbody>'+(list.length?list.slice(0,800).map(x=>'<tr>'+row(x)+'</tr>').join(''):'<tr><td colspan="9" class="hint">ไม่มีรายการ</td></tr>')+'</tbody></table></div>'+(list.length>800?'<p class="hint">แสดง 800 รายการแรก</p>':'');
   const st=x=>x.got==null?'<span class="pill w">ยังไม่เห็นเงินโอน</span>':Math.abs(x.diff)<1?'<span class="pill r">ตรงกัน</span>':'<span class="pill p">ต่างกัน</span>';
@@ -427,44 +427,73 @@ const FUNDA={'ค่าบริการผู้ป่วยไตวายเ
   'ค่าบริการการแพทย์แผนไทยและการแพทย์ทางเลือก':'งบแพทย์แผนไทย','ค่าบริการผู้ติดเชื้อเอชไอวีและผู้ป่วยเอดส์':'กองทุนเอดส์',
   'ค่าบริการควบคุม ป้องกัน และรักษาโรคเรื้อรัง':'บริการควบคุมป้องกันและรักษาผู้ป่วยโรคเบาหวานและความดันโลหิตสูง'};
 const fundN=f=>FUNDA[f]||f;
+// ประเภทการโอน (ไว้ดูว่าก้อนไหนเข้าเดือนเดิมทุกปี): ตัดเลขปี/เดือน/ลำดับออกจากงวด
+function smtType(x){const d=String(x.doc||'').toUpperCase().trim();let m;
+  if((m=d.match(/^\d{4}_(OP|IP)/)))return 'UC '+m[1]+' รายงวด'+(/อุทธรณ์/.test(d)?' (อุทธรณ์)':'');
+  if((m=d.match(/^D([A-Z]{3})\d{6,}/)))return 'D'+m[1]+' · '+fundN(x.fund);
+  if((m=d.match(/^([A-Z]+-[A-Z]+)\d{2}-M\d{2}/)))return m[1]+' รายเดือน';
+  if(/^\d{9}$/.test(d))return 'อปท. จ่ายตรงรายราย';
+  if(/^OP REFER/.test(d))return 'OP REFER';
+  if((m=d.match(/(?:^|\s)(PP|OP)(?:\s|$)/))&&/พลางก่อน|จัดสรร|สป\.สธ|ประมาณการ/.test(d))return m[1]+' เหมาจ่าย (จัดสรรล่วงหน้า/ครั้งที่/ครบประมาณการ)';
+  const t=String(x.doc||'').replace(/\d+/g,'').replace(/[_\-\s]+/g,' ').trim();return t||fundN(x.fund)}
+const mTxt=a=>a.length?a.map(i=>FYM[i]).join(', '):'—';
 function smtYoy(all,last){
-  const cy=all.filter(x=>FT.fy(x.date.slice(0,7))===FY),py=all.filter(x=>FT.fy(x.date.slice(0,7))===FY-1);
-  if(!py.length)return '<div class="msg wn">ยังไม่มีข้อมูล SMT ของปีงบ '+(FY-1)+' — ที่หน้า SMT เลือกปีงบ '+(FY-1)+' (1 ต.ค. '+String(FY-544).slice(2)+' – 30 ก.ย. '+String(FY-543).slice(2)+') กด Export Excel แล้วนำเข้า</div>';
-  const cyLast=cy.length?cy.map(x=>x.date).sort().pop():'',day=cyLast?fyDay(cyLast):-1;
-  const sm=a=>r2(a.reduce((s,x)=>s+x.net,0)),pySame=py.filter(x=>fyDay(x.date)<=day),pyRest=py.filter(x=>fyDay(x.date)>day);
-  const cT=sm(cy),pS=sm(pySame),pA=sm(py),pR=sm(pyRest),est=r2(cT+pR);
+  const byFy=y=>all.filter(x=>FT.fy(x.date.slice(0,7))===y);
+  const cy=byFy(FY),P=[FY-1,FY-2].map(y=>({y,rows:byFy(y)})).filter(o=>o.rows.length);
+  if(!P.length)return '<div class="msg wn">ยังไม่มีข้อมูล SMT ของปีงบก่อนหน้า — ที่หน้า SMT เลือกปีงบ '+(FY-1)+' และ '+(FY-2)+' กด Export Excel แล้วนำเข้า</div>';
+  const n=P.length,cyLast=cy.length?cy.map(x=>x.date).sort().pop():'',day=cyLast?fyDay(cyLast):-1;
+  const sm=a=>r2(a.reduce((s,x)=>s+x.net,0));
+  P.forEach(o=>{o.same=sm(o.rows.filter(x=>fyDay(x.date)<=day));o.rest=sm(o.rows.filter(x=>fyDay(x.date)>day));o.all=sm(o.rows)});
+  const cT=sm(cy),avgRest=r2(P.reduce((s,o)=>s+o.rest,0)/n),est=r2(cT+avgRest),avgSame=r2(P.reduce((s,o)=>s+o.same,0)/n);
   const pct=(a,b)=>b?(a>=b?'+':'')+((a-b)/b*100).toFixed(1)+'%':'—',sg=v=>v>=0?'pos':'neg';
-  const asTh=cyLast?dTh(cyLast).replace(/ \d+$/,''):'—';
-  let h='<p class="sub">ใช้ยอดเงินเข้าบัญชี (คงเหลือหลังชะลอ/หัก) ตามวันที่โอน · เทียบถึงวันเดียวกันของปีงบ ('+asTh+') · คาดการณ์ = ยอดเดือนเดียวกันของปีก่อน หาก สปสช. เปลี่ยนรอบโอน ตัวเลขจะคลาดได้</p>';
-  h+='<div class="kpis">'+kpi('ปีงบ '+FY+' ถึง '+asTh,mb(cT)+'<small>ล้าน</small>','ปีก่อนช่วงเดียวกัน '+mb(pS)+' ล้าน','hl')+
-    kpi('ต่างจากปีก่อน (ช่วงเดียวกัน)','<span class="'+sg(cT-pS)+'">'+pct(cT,pS)+'</span>',(cT-pS>=0?'+':'')+b0(cT-pS)+' บาท')+
-    kpi('คาดว่าจะเข้าอีก (ถึง 30 ก.ย.)',mb(pR)+'<small>ล้าน</small>','ตามรูปแบบปีงบ '+(FY-1))+
-    kpi('ประมาณยอดทั้งปีงบ '+FY,mb(est)+'<small>ล้าน</small>','ปีงบ '+(FY-1)+' ทั้งปี '+mb(pA)+' ล้าน')+'</div>';
+  const asTh=cyLast?dTh(cyLast).replace(/ \d+$/,''):'—',yl=P.map(o=>o.y).sort().join('–'),basis=n>1?'เฉลี่ยปีงบ '+yl:'ปีงบ '+P[0].y;
+  let h='<p class="sub">ใช้ยอดเงินเข้าบัญชี (คงเหลือหลังชะลอ/หัก) ตามวันที่โอน · เทียบถึงวันเดียวกันของปีงบ ('+asTh+') · คาดการณ์ = '+basis+' ของเดือนที่เหลือ หาก สปสช. เปลี่ยนรอบโอน ตัวเลขจะคลาดได้</p>';
+  h+='<div class="kpis">'+kpi('ปีงบ '+FY+' ถึง '+asTh,mb(cT)+'<small>ล้าน</small>',P.map(o=>'ปีงบ '+o.y+' ช่วงเดียวกัน '+mb(o.same)+' ล้าน').join('<br>'),'hl')+
+    kpi('ต่างจากปีก่อน (ช่วงเดียวกัน)','<span class="'+sg(cT-P[0].same)+'">'+pct(cT,P[0].same)+'</span>',n>1?'เทียบค่าเฉลี่ย 2 ปี '+pct(cT,avgSame):(cT-P[0].same>=0?'+':'')+b0(cT-P[0].same)+' บาท')+
+    kpi('คาดว่าจะเข้าอีก (ถึง 30 ก.ย.)',mb(avgRest)+'<small>ล้าน</small>',basis)+
+    kpi('ประมาณยอดทั้งปีงบ '+FY,mb(est)+'<small>ล้าน</small>',P.slice().reverse().map(o=>'ปีงบ '+o.y+' '+mb(o.all)+' ล้าน').join(' · '))+'</div>';
+  // แนวโน้มยอดทั้งปี
+  const T=P.slice().reverse().map(o=>({y:o.y,v:o.all,est:false})).concat([{y:FY,v:est,est:true}]);
+  h+='<h3>ยอดทั้งปีงบ</h3><div class="scroll"><table><thead><tr><th>ปีงบ</th><th class="n">เข้าบัญชีทั้งปี</th><th class="n">เปลี่ยนจากปีก่อน</th></tr></thead><tbody>'+
+    T.map((t,i)=>'<tr><td>'+t.y+(t.est?' (ประมาณ)':'')+'</td><td class="n">'+b0(t.v)+'</td><td class="n '+(i?sg(t.v-T[i-1].v):'')+'">'+(i?pct(t.v,T[i-1].v):'')+'</td></tr>').join('')+'</tbody></table></div>';
   // รายเดือน
-  const M=FYM.map(()=>({c:0,p:0,pf:0}));cy.forEach(x=>M[fyMi(x.date)].c+=x.net);py.forEach(x=>{M[fyMi(x.date)].p+=x.net;if(fyDay(x.date)>day)M[fyMi(x.date)].pf+=x.net});
-  const curMi=cyLast?fyMi(cyLast):-1;let ac=0,ap=0;
-  YOYC={labels:FYM,c:M.map((m,i)=>i<=curMi?r2(m.c):null),p:M.map(m=>r2(m.p)),f:M.map((m,i)=>i>=curMi&&m.pf?r2(m.pf):null)};
+  const M=FYM.map(()=>({c:0,p:P.map(()=>0),f:0}));cy.forEach(x=>M[fyMi(x.date)].c+=x.net);
+  P.forEach((o,k)=>o.rows.forEach(x=>{const i=fyMi(x.date);M[i].p[k]+=x.net;if(fyDay(x.date)>day)M[i].f+=x.net/n}));
+  const curMi=cyLast?fyMi(cyLast):-1,cum=P.map(()=>0);let ac=0;
+  YOYC={labels:FYM,P:P.map((o,k)=>({y:o.y,d:M.map(m=>r2(m.p[k]))})),c:M.map((m,i)=>i<=curMi?r2(m.c):null),f:M.map((m,i)=>i>=curMi&&m.f?r2(m.f):null)};
   h+='<div class="chart" style="margin:6px 0 14px"><canvas id="cyoy"></canvas></div>';
-  h+='<h3>รายเดือน</h3><div class="scroll"><table><thead><tr><th>เดือน</th><th class="n">ปีงบ '+(FY-1)+'</th><th class="n">ปีงบ '+FY+'</th><th class="n">ต่าง</th><th class="n">สะสม '+(FY-1)+'</th><th class="n">สะสม '+FY+'</th><th class="n">คาดว่าจะเข้า</th></tr></thead><tbody>'+
-    M.map((m,i)=>{ap+=m.p;ac+=m.c;const has=i<=curMi;return '<tr'+(i===curMi?' style="font-weight:700"':'')+'><td>'+FYM[i]+'</td><td class="n">'+b0(m.p)+'</td><td class="n">'+(has?b0(m.c):'')+'</td><td class="n '+(has?sg(m.c-m.p):'')+'">'+(has?b0(m.c-m.p):'')+'</td><td class="n">'+b0(ap)+'</td><td class="n">'+(has?b0(ac):'')+'</td><td class="n">'+(i>=curMi&&m.pf?b0(m.pf):'')+'</td></tr>'}).join('')+'</tbody></table></div>';
+  h+='<h3>รายเดือน</h3><div class="scroll"><table><thead><tr><th>เดือน</th>'+P.slice().reverse().map(o=>'<th class="n">ปีงบ '+o.y+'</th>').join('')+'<th class="n">ปีงบ '+FY+'</th><th class="n">คาดว่าจะเข้า</th>'+P.slice().reverse().map(o=>'<th class="n">สะสม '+o.y+'</th>').join('')+'<th class="n">สะสม '+FY+'</th></tr></thead><tbody>'+
+    M.map((m,i)=>{m.p.forEach((v,k)=>cum[k]+=v);ac+=m.c;const has=i<=curMi;return '<tr'+(i===curMi?' style="font-weight:700"':'')+'><td>'+FYM[i]+'</td>'+m.p.slice().reverse().map(v=>'<td class="n">'+b0(v)+'</td>').join('')+'<td class="n">'+(has?b0(m.c):'')+'</td><td class="n">'+(i>=curMi&&m.f?b0(m.f):'')+'</td>'+cum.slice().reverse().map(v=>'<td class="n">'+b0(v)+'</td>').join('')+'<td class="n">'+(has?b0(ac):'')+'</td></tr>'}).join('')+'</tbody></table></div>';
   // รายกองทุน
-  const G={};const g=(f)=>G[f]=G[f]||{f,c:0,ps:0,pa:0,pr:0};cy.forEach(x=>g(fundN(x.fund)).c+=x.net);py.forEach(x=>{const o=g(fundN(x.fund));o.pa+=x.net;if(fyDay(x.date)<=day)o.ps+=x.net;else o.pr+=x.net});
-  h+='<h3 style="margin-top:16px">รายกองทุน</h3><p class="sub">ชื่อกองทุนที่ สปสช. เปลี่ยนในปีงบ 2570 รวมกับชื่อเดิมแล้ว เช่น ค่าบริการผู้ป่วยไตวายเรื้อรัง = กองทุนไตวายเรื้อรัง</p><div class="scroll h"><table><thead><tr><th>กองทุน</th><th class="n">ปีนี้ถึงวันนี้</th><th class="n">ปีก่อนช่วงเดียวกัน</th><th class="n">ต่าง %</th><th class="n">คาดว่าจะเข้าอีก</th><th class="n">ปีก่อนทั้งปี</th></tr></thead><tbody>'+
-    Object.values(G).sort((a,b)=>(b.c+b.pa)-(a.c+a.pa)).map(o=>'<tr><td>'+esc(o.f)+'</td><td class="n">'+b0(o.c)+'</td><td class="n">'+b0(o.ps)+'</td><td class="n '+(o.ps?sg(o.c-o.ps):'')+'">'+pct(o.c,o.ps)+'</td><td class="n">'+(o.pr?b0(o.pr):'')+'</td><td class="n">'+b0(o.pa)+'</td></tr>').join('')+'</tbody></table></div>';
+  const G={};const g=f=>G[f]=G[f]||{f,c:0,s:P.map(()=>0),a:P.map(()=>0),r:0};cy.forEach(x=>g(fundN(x.fund)).c+=x.net);
+  P.forEach((o,k)=>o.rows.forEach(x=>{const q=g(fundN(x.fund));q.a[k]+=x.net;if(fyDay(x.date)<=day)q.s[k]+=x.net;else q.r+=x.net/n}));
+  h+='<h3 style="margin-top:16px">รายกองทุน</h3><p class="sub">ชื่อกองทุนที่ สปสช. เปลี่ยนในปีงบ 2570 รวมกับชื่อเดิมแล้ว เช่น ค่าบริการผู้ป่วยไตวายเรื้อรัง = กองทุนไตวายเรื้อรัง</p><div class="scroll h"><table><thead><tr><th>กองทุน</th><th class="n">ปีนี้ถึงวันนี้</th>'+P.map(o=>'<th class="n">'+o.y+' ช่วงเดียวกัน</th>').join('')+'<th class="n">ต่าง % (ปีก่อน)</th><th class="n">คาดว่าจะเข้าอีก</th>'+P.map(o=>'<th class="n">'+o.y+' ทั้งปี</th>').join('')+'</tr></thead><tbody>'+
+    Object.values(G).sort((a,b)=>(b.c+b.a[0])-(a.c+a.a[0])).map(q=>'<tr><td>'+esc(q.f)+'</td><td class="n">'+b0(q.c)+'</td>'+q.s.map(v=>'<td class="n">'+b0(v)+'</td>').join('')+'<td class="n '+(q.s[0]?sg(q.c-q.s[0]):'')+'">'+pct(q.c,q.s[0])+'</td><td class="n">'+(q.r?b0(q.r):'')+'</td>'+q.a.map(v=>'<td class="n">'+b0(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  // ก้อนที่เข้าเดือนเดิมทุกปี / เลื่อน
+  const BIG=500000,K={};const add=(x,k)=>{const t=smtType(x);const o=K[t]=K[t]||{t,m:[{},{},{}],tot:[0,0,0]};const i=fyMi(x.date);o.m[k][i]=(o.m[k][i]||0)+x.net;o.tot[k]+=x.net};
+  cy.forEach(x=>add(x,0));P.forEach((o,k)=>o.rows.forEach(x=>add(x,k+1)));
+  const bigM=o=>o?Object.keys(o).filter(i=>o[i]>=BIG).map(Number).sort((a,b)=>a-b):[];
+  const L=Object.values(K).map(o=>{const b=o.m.map(bigM);const prev=b.slice(1,n+1);const any=b.some(a=>a.length);
+    const both=n>1&&prev[0].length&&prev[1].length,common=both?prev[0].filter(i=>prev[1].includes(i)):[];
+    const st=n<2||!prev.some(a=>a.length)?'':!both?'<span class="pill">มีปีเดียว</span>':prev[0].length>=8&&prev[1].length>=8?'<span class="pill b">เข้าเกือบทุกเดือน</span>':
+      prev[0].join()===prev[1].join()?'<span class="pill r">เข้าเดือนเดิม</span>':common.length?'<span class="pill w">ตรงกันบางเดือน ('+mTxt(common)+')</span>':'<span class="pill p">เลื่อน</span>';
+    return {o,b,any,st,big:Math.max(...o.tot)}}).filter(x=>x.any).sort((a,b)=>b.big-a.big);
+  h+='<h3 style="margin-top:16px">ก้อนใหญ่เข้าเดือนไหน</h3><p class="sub">ประเภทการโอนที่มีเดือนใดเดือนหนึ่งเข้าตั้งแต่ '+b0(BIG)+' บาท · แสดงเดือนที่เข้าก้อนใหญ่ของแต่ละปีงบ · “เข้าเดือนเดิม” = ปีงบ '+yl+' เข้าเดือนเดียวกัน · “เลื่อน” = 2 ปีไม่มีเดือนตรงกันเลย</p>'+
+    '<div class="scroll h"><table><thead><tr><th>ประเภท</th>'+P.slice().reverse().map(o=>'<th>'+o.y+'</th>').join('')+'<th>'+FY+' (ถึงตอนนี้)</th><th></th></tr></thead><tbody>'+
+    L.map(x=>'<tr><td>'+esc(x.o.t)+'</td>'+x.b.slice(1,n+1).reverse().map(a=>'<td class="mini">'+mTxt(a)+'</td>').join('')+'<td class="mini">'+mTxt(x.b[0])+'</td><td>'+x.st+'</td></tr>').join('')+'</tbody></table></div>';
   // ก้อนใหญ่ปีก่อนใน 3 เดือนข้างหน้า
-  const B={};pyRest.filter(x=>fyDay(x.date)<=day+92).forEach(x=>{const k=x.date+'|'+x.batch+'|'+x.seq;const o=B[k]=B[k]||{date:x.date,net:0,docs:{},funds:{}};o.net+=x.net;o.docs[x.doc]=1;o.funds[fundN(x.fund)]=(o.funds[fundN(x.fund)]||0)+x.net});
+  const B={};P[0].rows.filter(x=>fyDay(x.date)>day&&fyDay(x.date)<=day+92).forEach(x=>{const k=x.date+'|'+x.batch+'|'+x.seq;const o=B[k]=B[k]||{date:x.date,net:0,docs:{},funds:{}};o.net+=x.net;o.docs[x.doc]=1;o.funds[fundN(x.fund)]=(o.funds[fundN(x.fund)]||0)+x.net});
   const big=Object.values(B).filter(o=>o.net>=50000).sort((a,b)=>a.date.localeCompare(b.date));
   const nx=d=>{const p=d.split('-');return (+p[2])+' '+TH_S[+p[1]-1]};
-  h+='<h3 style="margin-top:16px">เงินก้อนใหญ่ที่ปีก่อนเข้าใน 3 เดือนข้างหน้า</h3><p class="sub">การโอนแต่ละครั้งของปีงบ '+(FY-1)+' ตั้งแต่ 50,000 บาท ในช่วงวันเดียวกันของปี · ใช้ดูว่าเงินมักเข้าช่วงไหน</p>'+
-    (big.length?'<div class="scroll h"><table><thead><tr><th>ช่วงวันที่ (ปีก่อน)</th><th>งวด</th><th>กองทุน</th><th class="n">เข้าบัญชี</th></tr></thead><tbody>'+big.map(o=>{const f=Object.entries(o.funds).sort((a,b)=>b[1]-a[1]);
+  h+='<h3 style="margin-top:16px">เงินก้อนใหญ่ที่ปีงบ '+P[0].y+' เข้าใน 3 เดือนข้างหน้า</h3><p class="sub">การโอนแต่ละครั้งตั้งแต่ 50,000 บาท ในช่วงวันเดียวกันของปีก่อน</p>'+
+    (big.length?'<div class="scroll h"><table><thead><tr><th>วันที่ (ปีก่อน)</th><th>งวด</th><th>กองทุน</th><th class="n">เข้าบัญชี</th></tr></thead><tbody>'+big.map(o=>{const f=Object.entries(o.funds).sort((a,b)=>b[1]-a[1]);
       return '<tr><td>'+nx(o.date)+'</td><td class="mini">'+esc(Object.keys(o.docs).slice(0,3).join(', '))+(Object.keys(o.docs).length>3?' …':'')+'</td><td>'+esc(f[0][0])+(f.length>1?'<div class="mini">และอีก '+(f.length-1)+' กองทุน</div>':'')+'</td><td class="n">'+b0(o.net)+'</td></tr>'}).join('')+'</tbody></table></div>':'<p class="hint">ไม่มีการโอนตั้งแต่ 50,000 บาทในช่วงนี้ของปีก่อน</p>');
   return h;
 }
-function smtYoyChart(){const el=$('cyoy');if(!el||!YOYC||typeof Chart==='undefined')return;
-  CH.cyoy=new Chart(el,{data:{labels:YOYC.labels,datasets:[
-    {type:'bar',label:'ปีงบ '+(FY-1),data:YOYC.p,backgroundColor:'#cbd5e1'},
+function smtYoyChart(){const el=$('cyoy');if(!el||!YOYC||typeof Chart==='undefined')return;const cols=['#cbd5e1','#94a3b8'];
+  CH.cyoy=new Chart(el,{data:{labels:YOYC.labels,datasets:YOYC.P.slice().reverse().map((o,i,a)=>({type:'bar',label:'ปีงบ '+o.y,data:o.d,backgroundColor:cols[a.length-1-i]})).concat([
     {type:'bar',label:'ปีงบ '+FY,data:YOYC.c,backgroundColor:'#2563eb'},
-    {type:'bar',label:'คาดว่าจะเข้า',data:YOYC.f,backgroundColor:'#fcd34d'}]},
+    {type:'bar',label:'คาดว่าจะเข้า',data:YOYC.f,backgroundColor:'#fcd34d'}])},
     options:{maintainAspectRatio:false,plugins:{legend:{position:'bottom'},tooltip:{callbacks:{label:c=>c.dataset.label+': '+b0(c.raw)}}},scales:{y:{ticks:{callback:v=>(v/1e6).toFixed(1)+'M'}}}}});}
 
 /* ===================== หน้า: นำเข้าไฟล์ ===================== */
