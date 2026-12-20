@@ -6,7 +6,7 @@
  * ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * PDPA: ตัวอ่านไฟล์ไม่เก็บ HN / AN / เลขบัตรประชาชน / ชื่อผู้ป่วย — เก็บเฉพาะ Trans ID, REP No., วันที่รับบริการ, สิทธิ, ยอดเงิน, สาเหตุ
  */
-const VERSION = '1.3.0';   // 1.3.0: นำเข้ารายงานการโอนเงิน SMT (เงินโอนเข้าบัญชีจริง) · 1.2.4: ส่งเมลในชื่อ noreply@pscloudlab.com
+const VERSION = '1.6.0';   // 1.6.0: หน้ากระแสเงิน อ่านชีต CashDash + แผนเงินบำรุง (อ่านอย่างเดียว ผู้บริหารเท่านั้น) · 1.3.0: นำเข้ารายงานการโอนเงิน SMT (เงินโอนเข้าบัญชีจริง) · 1.2.4: ส่งเมลในชื่อ noreply@pscloudlab.com
 const TZ = 'Asia/Bangkok';
 const APP = 'ติดตามรับเงินกองทุน รพ.ร้องกวาง';
 
@@ -70,7 +70,7 @@ function doGet() {
 function doPost(e) {
   const API = {requestOtp, verifyOtp, setPin, unlock, whoami, logout, forgetDevice, loadAll, getAudit,
     importFile, saveMap, processDriveNow, deleteFile, saveFund, deleteFund, saveUnits, savePlan, addManual, updateManual, deleteManual,
-    addUser, updateUser, deleteUser, resetPin, saveSettings, forceLogoutAll};
+    addUser, updateUser, deleteUser, resetPin, saveSettings, forceLogoutAll, getCash};
   let out;
   try {
     const b = JSON.parse((e && e.postData && e.postData.contents) || '{}');
@@ -239,6 +239,7 @@ function boot_(u, fy){
   const C = cfg_(), admin = u.role === 'admin';
   const out = {me:{email:u.email,name:u.name,role:u.role}, version:VERSION, parser:FT.PARSER,
     settings:{DEVICE_DAYS:C.DEVICE_DAYS, PIN_HOURS:C.PIN_HOURS, PIN_MAX:C.PIN_MAX, FOLDER_ID:PropertiesService.getScriptProperties().getProperty('FOLDER_ID')||''},
+    cashLinked: admin ? !!PropertiesService.getScriptProperties().getProperty('CASH_SHEET_ID') : false,
     funds: funds_(), units: rows_('Units').sort((a,b)=>num_(a.ord)-num_(b.ord)).map(x=>str_(x.name)),
     files: files_().slice(0, 400), drive: driveInfo_(), maps: maps_()};
   // ---------- dashboard ปีงบที่เลือก: ผู้บริหารและงานประกันเห็นเหมือนกัน (งานประกันดูอย่างเดียว) ----------
@@ -274,6 +275,7 @@ function boot_(u, fy){
   out.manual = rows_('Manual').map(m=>manualOut_(m)).filter(m=>fyOf_(m.month)===fy);
   out.plans = rows_('Plans').map(p=>({fy:num_(p.fy),code:str_(p.code),target:num_(p.target),by:str_(p.by),ts:str_(p.ts)}));
   out.fy = fy; out.fys = Object.keys(fys).map(Number).sort((a,b)=>b-a);
+  if (admin) { const pp = PropertiesService.getScriptProperties(); out.settings.CASH_SHEET_ID = pp.getProperty('CASH_SHEET_ID')||''; out.settings.PLAN_SHEET_ID = pp.getProperty('PLAN_SHEET_ID')||''; }
   if (admin) out.users = rows_('Users').map(r=>({email:r.email,name:r.name,role:r.role,active:isTrue_(r.active),hasPin:!!r.pinHash}));
   return out;
 }
@@ -408,6 +410,54 @@ function deleteFile(token, id, fy){
   });
 }
 
+/* ======================= กระแสเงิน: อ่านชีต CashDash + แผนเงินบำรุง (อ่านอย่างเดียว · ผู้บริหารเท่านั้น) ======================= */
+function vals_(ss, name){ const sh = ss.getSheetByName(name); if (!sh || sh.getLastRow() < 2) return []; return sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getValues(); }
+function isD_(v){ return !!v && typeof v.getTime==='function' && !isNaN(v.getTime()); }
+function dStr_(v){ return isD_(v) ? Utilities.formatDate(v,TZ,'yyyy-MM-dd') : str_(v).replace(/^'/,'').slice(0,10); }
+function mStr_(v){ return isD_(v) ? Utilities.formatDate(v,TZ,'yyyy-MM') : str_(v).replace(/^'/,'').slice(0,7); }
+function readCash_(ss){
+  const o = {};
+  // เงินคงเหลือรายบัญชีจาก 407 (ชีต Bal: วันที่ บัญชี กลุ่ม ยอดคงเหลือ)
+  const bal = vals_(ss,'Bal').map(r=>({d:dStr_(r[0]), g:str_(r[2]), v:num_(r[3])})).filter(x=>x.d);
+  const bd = bal.reduce((m,x)=>x.d>m?x.d:m,'');
+  if (bd) { const L = bal.filter(x=>x.d===bd); o.balDate = bd; o.usable = r2_(L.filter(x=>x.g==='ใช้ได้จริง').reduce((a,x)=>a+x.v,0)); o.total = r2_(L.reduce((a,x)=>a+x.v,0)); o.restricted = r2_(L.filter(x=>x.g==='ผูกวัตถุประสงค์').reduce((a,x)=>a+x.v,0)); }
+  // ฐานะจากรายงานการเงินรายสัปดาห์ (MSnap)
+  const ms = vals_(ss,'MSnap').map(r=>({a:dStr_(r[0]), sec:str_(r[2]), item:str_(r[3]), g:str_(r[4]), v:num_(r[5])})).filter(x=>x.a);
+  const ma = ms.reduce((m,x)=>x.a>m?x.a:m,'');
+  if (ma) { const L = ms.filter(x=>x.a===ma), g = k=>r2_(L.filter(x=>x.sec==='fund'&&x.g===k).reduce((a,x)=>a+x.v,0)), dt = L.find(x=>x.sec==='debt_total');
+    o.snap = {asof:ma, usable:g('เงินบำรุง (ใช้ได้)'), pending:g('เงินรอจัดสรร (UC)'), restricted:g('เงินวัตถุประสงค์เฉพาะ'), debt: dt ? dt.v : r2_(L.filter(x=>x.sec==='debt').reduce((a,x)=>a+x.v,0))}; }
+  // รับ-จ่ายเงินบำรุงรายเดือน (MTx: ไม่รวมเงินบัญชีอื่น และไม่นับรับโอนระหว่างบัญชี)
+  const M = {}; vals_(ss,'MTx').forEach(r=>{ const m = mStr_(r[1]), t = str_(r[2]), other = r[7]===true || str_(r[7]).toUpperCase()==='TRUE'; if (!/^\d{4}-\d{2}$/.test(m) || other) return;
+    const x = M[m] = M[m] || {month:m, rec:0, pay:0}; if (t==='รับ' && str_(r[5])!=='โอนจากบัญชีอื่น') x.rec += num_(r[6]); else if (t==='จ่าย') x.pay += num_(r[6]); });
+  o.months = Object.keys(M).sort().map(k=>({month:k, rec:r2_(M[k].rec), pay:r2_(M[k].pay)}));
+  // หนี้ค้างชำระ ณ วันที่ล่าสุด (AP)
+  const ap = vals_(ss,'AP').map(r=>({a:dStr_(r[0]), cat:str_(r[5]), v:num_(r[6])})).filter(x=>x.a);
+  const aa = ap.reduce((m,x)=>x.a>m?x.a:m,'');
+  if (aa) { const L = ap.filter(x=>x.a===aa), c = {}; L.forEach(x=>c[x.cat||'อื่น ๆ']=(c[x.cat||'อื่น ๆ']||0)+x.v);
+    o.ap = {asof:aa, n:L.length, total:r2_(L.reduce((a,x)=>a+x.v,0)), cats:Object.keys(c).map(k=>({cat:k, v:r2_(c[k])})).sort((a,b)=>b.v-a.v)}; }
+  // แผนรับ/จ่ายเงินที่ยังไม่เสร็จ (Plans)
+  o.plans = vals_(ss,'Plans').map(r=>({kind:str_(r[1]), title:txt_(r[2],120), amount:num_(r[3]), due:dStr_(r[4]), status:str_(r[5])}))
+    .filter(x=>(x.kind==='แผนรับเงิน'||x.kind==='แผนจ่ายเงิน') && x.amount && /^\d{4}-\d{2}-\d{2}$/.test(x.due) && (x.status==='รอดำเนินการ'||x.status==='กำลังดำเนินการ'));
+  return o;
+}
+function readPlan_(ss){
+  const z = ()=>[0,0,0,0,0,0,0,0,0,0,0,0], o = {budget:0, plan:z(), actual:z(), off:z(), lastMo:0, n:0};
+  vals_(ss,'Plan').forEach(r=>{ if (!str_(r[0])) return; o.n++; o.budget += num_(r[5]); for (let i=0;i<12;i++) o.plan[i] += num_(r[6+i]); });
+  vals_(ss,'Actual').forEach(r=>{ const mo = +r[1], v = num_(r[2]); if (str_(r[0]) && mo>=1 && mo<=12) { o.actual[mo-1] += v; if (v>0 && mo>o.lastMo) o.lastMo = mo; } });
+  vals_(ss,'OffPlan').forEach(r=>{ const mo = +r[1]; if (str_(r[0]) && mo>=1 && mo<=12 && str_(r[8])!=='ยกเลิก') { o.off[mo-1] += num_(r[4]); if (mo>o.lastMo) o.lastMo = mo; } });
+  ['plan','actual','off'].forEach(k=>o[k]=o[k].map(r2_)); o.budget = r2_(o.budget);
+  return o;
+}
+/** ข้อมูลหน้ากระแสเงิน — ผู้บริหารเท่านั้น · อ่านชีตอื่นอย่างเดียว ไม่เขียน */
+function getCash(token){
+  auth_(token,['admin']);
+  const p = PropertiesService.getScriptProperties(), cid = p.getProperty('CASH_SHEET_ID')||'', pid = p.getProperty('PLAN_SHEET_ID')||'';
+  const out = {linked:{cash:!!cid, plan:!!pid}, errors:[]};
+  if (cid) try { out.cash = readCash_(SpreadsheetApp.openById(cid)); } catch(e){ out.errors.push('อ่านชีต CashDash ไม่ได้: '+e.message); }
+  if (pid) try { out.plan = readPlan_(SpreadsheetApp.openById(pid)); } catch(e){ out.errors.push('อ่านชีตแผนเงินบำรุงไม่ได้: '+e.message); }
+  return out;
+}
+
 /* ======================= ตั้งค่ากองทุน / หน่วยงาน / แผน ======================= */
 function saveFund(token, f, fy){
   const u = auth_(token,['admin']);
@@ -530,6 +580,14 @@ function saveSettings(token, s, fy){
     rows_('Users').filter(x=>x.role==='insurance' && isTrue_(x.active)).forEach(x=>shareFolder_(x.email,true));
     audit_(u.email,'เปลี่ยนโฟลเดอร์รับไฟล์', fid);
   }
+  [['CASH_SHEET_ID','CashDash'],['PLAN_SHEET_ID','แผนเงินบำรุง']].forEach(([key,name])=>{
+    if (s[key] === undefined) return;
+    const id = str_(s[key]).replace(/^.*\/spreadsheets\/d\//,'').replace(/[\/?#].*$/,'');
+    if (id === (p.getProperty(key)||'')) return;
+    if (id) { try { SpreadsheetApp.openById(id).getName(); } catch(e){ err_('เปิดชีต'+name+'ไม่ได้ — ตรวจลิงก์ และสิทธิ์ของบัญชีเจ้าของสคริปต์ (อาจต้องกดอนุญาตสิทธิ์ใหม่ใน Apps Script)'); } p.setProperty(key, id); }
+    else p.deleteProperty(key);
+    audit_(u.email,'เชื่อมชีต'+name, id||'(ยกเลิก)');
+  });
   p.setProperties({DEVICE_DAYS:String(d),PIN_HOURS:String(h),PIN_MAX:String(m)});
   audit_(u.email,'ตั้งค่า', before+' → '+JSON.stringify({DEVICE_DAYS:d,PIN_HOURS:h,PIN_MAX:m}));
   return {ok:true,data:boot_(u,fy)};

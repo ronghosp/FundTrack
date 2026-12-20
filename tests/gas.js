@@ -22,7 +22,7 @@ class Sheet {
   deleteRows(r,n){this.rows.splice(r-1,n);return this;}
   setFrozenRows(){return this;} hideSheet(){return this;}
 }
-const book = {sheets:{}}, mails=[], otpLog=[];
+const book = {sheets:{}}, mails=[], otpLog=[], extBooks={};
 const SS = {getSheetByName:n=>book.sheets[n]||null, insertSheet:n=>(book.sheets[n]=new Sheet(n)), getSheets:()=>Object.values(book.sheets), deleteSheet:s=>{delete book.sheets[s.n];}, getUrl:()=>'https://docs.google.com/spreadsheets/d/MOCK', getId:()=>'MOCK'};
 let cache={}, props={};
 function fmt(d,tz,p){const t=new Date(d.getTime()+7*3600e3);const P=x=>('0'+x).slice(-2);
@@ -38,7 +38,7 @@ function mkFile(folder,name,wb,mime){const id='fi'+(++fid);const x={id,name,wb,f
 function bookFor(wb){return{getSpreadsheetTimeZone:()=>'Asia/Bangkok',getSheets:()=>wb.SheetNames.map(n=>{const rows=wb.Sheets[n].__rows;const w=rows.reduce((m,r)=>Math.max(m,r.length),0);
   return{getName:()=>n,getLastRow:()=>rows.length,getLastColumn:()=>w,getRange:(r,c,nr,nc)=>({getValues:()=>rows.slice(r-1,r-1+nr).map(row=>{const a=[];for(let j=0;j<nc;j++)a.push(row[c-1+j]===undefined?'':row[c-1+j]);return a;})})};})};}
 const g = {
-  SpreadsheetApp:{getActiveSpreadsheet:()=>SS, openById:id=>{if(driveFiles[id])return bookFor(driveFiles[id].wb);return{getName:()=>'OTP Monitor',getSheetByName:()=>({appendRow:a=>otpLog.push(a)})};}},
+  SpreadsheetApp:{getActiveSpreadsheet:()=>SS, openById:id=>{if(id==='BAD')throw new Error('no access');if(extBooks[id]){const b=extBooks[id];return{getName:()=>id,getSheetByName:n=>{if(!b[n])return null;const sh=new Sheet(n);sh.rows=b[n];return sh;}};}if(driveFiles[id])return bookFor(driveFiles[id].wb);return{getName:()=>'OTP Monitor',getSheetByName:()=>({appendRow:a=>otpLog.push(a)})};}},
   Utilities:{getUuid:()=>crypto.randomUUID(),formatDate:(d,tz,p)=>fmt(d,tz,p),DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},
     computeDigest:(a,s)=>[...crypto.createHash(a).update(String(s),'utf8').digest()].map(b=>b>127?b-256:b)},
   CacheService:{getScriptCache:()=>({get:k=>cache[k]===undefined?null:cache[k],put:(k,v)=>{cache[k]=String(v);},remove:k=>{delete cache[k];}})},
@@ -52,4 +52,4 @@ const g = {
   Drive:{Files:{copy:(meta,id)=>{const src=driveFiles[id];const t=mkFile(folders[meta.parents[0]],meta.name,src.wb,'application/vnd.google-apps.spreadsheet');return{id:t.getId()};}}},
   MimeType:{GOOGLE_SHEETS:'application/vnd.google-apps.spreadsheet'}, Logger:{log:()=>{}}, console,
 };
-module.exports={quoted,g,book,mails,otpLog,folders,driveFiles,mkFile,cache:()=>cache,props:()=>props};
+module.exports={extBooks,quoted,g,book,mails,otpLog,folders,driveFiles,mkFile,cache:()=>cache,props:()=>props};

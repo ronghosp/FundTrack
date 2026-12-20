@@ -121,7 +121,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.5.0';
+const VERSION='v1.6.0';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait',SMF='yoy';
@@ -256,6 +256,7 @@ const PAGES=[
  {id:'notpaid',ic:'⛔',t:'ไม่ชดเชย / สาเหตุ'},
  {id:'recon',ic:'🔁',t:'กระทบยอด REP ↔ STM'},
  {id:'smt',ic:'🏦',t:'เงินโอนจริง (SMT)'},
+ {id:'cash',ic:'💰',t:'กระแสเงิน',admin:1},
  {sec:'ข้อมูล'},
  {id:'upload',ic:'⬆️',t:'นำเข้าไฟล์ / Google Drive'},
  {id:'manual',ic:'✍️',t:'บันทึกรายรับเอง'},
@@ -284,7 +285,7 @@ function render(){
   const pg=PAGES.find(p=>p.id===CUR)||PAGES[1];$('ttl').textContent=pg.ic+' '+pg.t;
   const needData=['dash','funds','units','notpaid','recon'];
   if(needData.includes(CUR)&&X&&!X.rows.length&&!D.stmRep.length&&!D.manual.length){$('page').innerHTML='<div class="card"><h3>ยังไม่มีข้อมูลปีงบ '+FY+'</h3><p class="hint">นำเข้าไฟล์ REP / STM ที่หน้า “นำเข้าไฟล์” หรือให้งานประกันวางไฟล์ในโฟลเดอร์ Google Drive</p><button class="btn s" onclick="go(\'upload\')">ไปหน้านำเข้าไฟล์</button></div>';return}
-  ({dash:pDash,funds:pFunds,units:pUnits,notpaid:pNotpaid,recon:pRecon,smt:pSmt,upload:pUpload,manual:pManual,files:pFiles,setup:pSetup,users:pUsers,set:pSet,log:pLog}[CUR]||pDash)();
+  ({dash:pDash,funds:pFunds,units:pUnits,notpaid:pNotpaid,recon:pRecon,smt:pSmt,cash:pCash,upload:pUpload,manual:pManual,files:pFiles,setup:pSetup,users:pUsers,set:pSet,log:pLog}[CUR]||pDash)();
 }
 function kpi(t,v,n,cls){return '<div class="kpi '+(cls||'')+'">'+t+'<span class="v">'+v+'</span><span class="n">'+(n||'')+'</span></div>'}
 
@@ -496,6 +497,69 @@ function smtYoyChart(){const el=$('cyoy');if(!el||!YOYC||typeof Chart==='undefin
     {type:'bar',label:'คาดว่าจะเข้า',data:YOYC.f,backgroundColor:'#fcd34d'}])},
     options:{maintainAspectRatio:false,plugins:{legend:{position:'bottom'},tooltip:{callbacks:{label:c=>c.dataset.label+': '+b0(c.raw)}}},scales:{y:{ticks:{callback:v=>(v/1e6).toFixed(1)+'M'}}}}});}
 
+/* ===================== หน้า: กระแสเงิน (ผู้บริหาร) ===================== */
+let CASHD=null,CASHAP=false,CASHO=null;
+/** เงินโอน SMT รายเดือนหลังวันที่ from ของปีงบ FY: ที่โอนจริงแล้ว + คาดจากเฉลี่ยปีก่อน (สูงสุด 2 ปี) หลังวันที่มีข้อมูลล่าสุด */
+function smtFc(from){
+  const all=smtRows(),byFy=y=>all.filter(x=>FT.fy(x.date.slice(0,7))===y),cy=byFy(FY),P=[FY-1,FY-2].map(byFy).filter(a=>a.length);
+  const cyLast=cy.length?cy.map(x=>x.date).sort().pop():'',f=FYM.map(()=>0),fd=from&&FT.fy(from.slice(0,7))===FY?fyDay(from):-1,day=Math.max(cyLast?fyDay(cyLast):-1,fd);
+  cy.forEach(x=>{if(x.date>(from||''))f[fyMi(x.date)]+=x.net});
+  P.forEach(rows=>rows.forEach(x=>{if(fyDay(x.date)>day)f[fyMi(x.date)]+=x.net/P.length}));
+  const sm={};all.forEach(x=>{const m=x.date.slice(0,7);sm[m]=(sm[m]||0)+x.net});
+  return {f:f.map(r2),n:P.length,cyLast,bym:sm};
+}
+function pCash(){
+  if(!CASHD){$('page').innerHTML='<div class="card"><p class="hint">กำลังอ่านข้อมูลจาก CashDash และแผนเงินบำรุง…</p></div>';
+    api('getCash',[TOKEN]).then(r=>{CASHD=r;if(CUR==='cash')render()}).catch(e=>{$('page').innerHTML='<div class="card"><div class="msg er">'+esc(e.message)+'</div></div>'});return}
+  const C=CASHD.cash,PL=CASHD.plan,F=smtFc(C&&C.balDate);
+  let h=(CASHD.errors||[]).map(e=>'<div class="msg er">'+esc(e)+'</div>').join('');
+  if(!CASHD.linked.cash&&!CASHD.linked.plan){$('page').innerHTML=h+'<div class="card"><h3>ยังไม่ได้เชื่อมข้อมูล</h3><p class="sub">ไปที่หน้า “ตั้งค่า” แล้ววางลิงก์ชีต CashDash และชีตแผนเงินบำรุง</p><button class="btn s" onclick="go(\'set\')">ไปหน้าตั้งค่า</button></div>';return}
+  // เดือนของปีงบ FY ที่ใช้คาดการณ์: ตั้งแต่เดือนปัจจุบันถึง ก.ย.
+  const now=new Date(),nowM=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0'),fyM=i=>{const y=FY-543-(i<3?1:0),m=(i+9)%12+1;return y+'-'+String(m).padStart(2,'0')};
+  // เริ่มคาดการณ์จากเดือนของยอดเงินคงเหลือล่าสุด · เดือนแรกนับเฉพาะวันที่เหลือหลังวันนั้น
+  const bD=(C&&C.balDate)||'',bM=bD.slice(0,7),curI=!bM?12:FT.fy(bM)===FY?fyMi(bD):(FT.fy(bM)<FY?0:12);
+  const dim=bM?new Date(+bM.slice(0,4),+bM.slice(5,7),0).getDate():30,frac=bM&&FT.fy(bM)===FY?(dim-+bD.slice(8,10))/dim:1;
+  const ms=(C&&C.months)||[],full=ms.filter(x=>x.month<nowM).slice(-3);
+  const avgPay=full.length?r2(full.reduce((a,x)=>a+x.pay,0)/full.length):0;
+  const avgRec=full.length?full.reduce((a,x)=>a+x.rec,0)/full.length:0,avgSmt=full.length?full.reduce((a,x)=>a+(F.bym[x.month]||0),0)/full.length:0;
+  const otherDef=Math.max(0,r2(avgRec-avgSmt)),other=CASHO==null?otherDef:CASHO;
+  if(C){
+    h+='<div class="take">เงินใช้ได้จริง <b>'+(C.usable!=null?b0(C.usable)+' บาท':'—')+'</b>'+(C.balDate?' ณ '+dTh(C.balDate):'')+' · จ่ายเงินบำรุงเฉลี่ย <b>'+b0(avgPay)+'</b> บาท/เดือน (3 เดือนล่าสุด)'+
+      (avgPay&&C.usable!=null?' · พอจ่ายได้ราว <b>'+(C.usable/avgPay).toFixed(1)+' เดือน</b>':'')+'</div>';
+    h+='<div class="kpis">'+kpi('เงินใช้ได้จริง',mb(C.usable||0)+'<small>ล้าน</small>',C.balDate?'ตาม 407 ณ '+dTh(C.balDate):'ยังไม่มีข้อมูล 407','hl')+
+      (C.snap?kpi('เงินรอจัดสรร (UC)',mb(C.snap.pending)+'<small>ล้าน</small>','รายงานการเงิน ณ '+dTh(C.snap.asof)):'')+
+      (C.ap?kpi('หนี้ค้างชำระ',mb(C.ap.total)+'<small>ล้าน</small>',b0(C.ap.n)+' ใบ ณ '+dTh(C.ap.asof)):'')+
+      kpi('จ่ายเฉลี่ย/เดือน',mb(avgPay)+'<small>ล้าน</small>',full.length?'เฉลี่ย '+full.map(x=>mTh(x.month)).join(', '):'ยังไม่มีรายงานรับ-จ่ายรายเดือน')+'</div>';
+  }
+  // คาดการณ์เงินคงเหลือรายเดือน
+  if(C&&C.usable!=null&&curI<12){
+    const pin=FYM.map(()=>0),pout=FYM.map(()=>0);(C.plans||[]).forEach(p=>{const i=FYM.findIndex((_,k)=>fyM(k)===p.due.slice(0,7));if(i<0||p.due<=bD)return;(p.kind==='แผนรับเงิน'?pin:pout)[i]+=p.amount});
+    let bal=C.usable,low={v:Infinity,i:-1};const rows=[];
+    for(let i=curI;i<12;i++){const k=i===curI?frac:1,ot=r2(other*k),py=r2(avgPay*k),ap=CASHAP&&i===curI&&C.ap?C.ap.total:0,inn=F.f[i]+ot+pin[i],out=py+pout[i]+ap;bal=r2(bal+inn-out);if(bal<low.v)low={v:bal,i};
+      rows.push({i,smt:F.f[i],other:ot,pin:pin[i],pay:py,pout:pout[i],ap,bal})}
+    const flag=v=>v<0?'<span class="pill p">ติดลบ</span>':v<avgPay?'<span class="pill w">ตึง</span>':'';
+    h+='<div class="card"><h3>คาดการณ์เงินใช้ได้จริงสิ้นเดือน ถึง ก.ย. '+String(FY).slice(2)+'</h3><p class="sub">เริ่มจากเงินใช้ได้จริงล่าสุด + เงินโอน SMT ที่คาด ('+(F.n>1?'เฉลี่ย 2 ปีก่อน':F.n?'ปีก่อน':'ไม่มีข้อมูล SMT ปีก่อน')+') + รายรับอื่น + แผนรับใน CashDash − จ่ายเฉลี่ย − แผนจ่ายใน CashDash · “ตึง” = เหลือน้อยกว่าจ่าย 1 เดือน · เดือนแรกนับเฉพาะวันที่เหลือหลัง '+dTh(bD)+' · ตัวเลขนี้เป็นการประมาณ</p>'+
+      '<div class="tools" style="gap:12px;align-items:center"><label style="margin:0">รายรับอื่นนอก SMT ต่อเดือน</label><input type="number" style="width:150px" value="'+Math.round(other)+'" onchange="CASHO=this.value===\'\'?null:+this.value;render()"><span class="hint">ค่าเริ่มต้น '+b0(otherDef)+' = รับเงินบำรุงเฉลี่ย 3 เดือน − เงินโอน SMT เดือนเดียวกัน</span>'+
+      (C.ap?'<label style="margin:0"><input type="checkbox" '+(CASHAP?'checked':'')+' onchange="CASHAP=this.checked;render()"> รวมจ่ายหนี้ค้าง '+b0(C.ap.total)+' บาทในเดือนแรก</label>':'')+'</div>'+
+      (low.i>=0&&low.v<avgPay?'<div class="msg wn">เดือนที่เงินน้อยที่สุดคือ '+FYM[low.i]+' เหลือราว '+b0(low.v)+' บาท</div>':'')+
+      '<div class="scroll"><table><thead><tr><th>เดือน</th><th class="n">เงินโอน SMT</th><th class="n">รายรับอื่น</th><th class="n">แผนรับ</th><th class="n">จ่ายเฉลี่ย</th><th class="n">แผนจ่าย</th>'+(CASHAP?'<th class="n">หนี้ค้าง</th>':'')+'<th class="n">คงเหลือสิ้นเดือน</th><th></th></tr></thead><tbody>'+
+      rows.map(r=>'<tr><td>'+FYM[r.i]+'</td><td class="n">'+b0(r.smt)+'</td><td class="n">'+b0(r.other)+'</td><td class="n">'+(r.pin?b0(r.pin):'')+'</td><td class="n">'+b0(r.pay)+'</td><td class="n">'+(r.pout?b0(r.pout):'')+'</td>'+(CASHAP?'<td class="n">'+(r.ap?b0(r.ap):'')+'</td>':'')+'<td class="n'+(r.bal<0?' neg':'')+'"><b>'+b0(r.bal)+'</b></td><td>'+flag(r.bal)+'</td></tr>').join('')+'</tbody></table></div></div>';
+  }
+  // รับ-จ่ายจริงรายเดือนจาก CashDash
+  if(C&&ms.length){const L=ms.filter(x=>FT.fy(x.month)>=FY-1);
+    h+='<div class="card"><h3>รับ-จ่ายเงินบำรุงจริงรายเดือน (CashDash)</h3><div class="scroll"><table><thead><tr><th>เดือน</th><th class="n">รับ</th><th class="n">ในนั้นเงินโอน SMT</th><th class="n">จ่าย</th><th class="n">สุทธิ</th></tr></thead><tbody>'+
+      L.map(x=>'<tr><td>'+mTh(x.month)+'</td><td class="n">'+b0(x.rec)+'</td><td class="n">'+(F.bym[x.month]!=null?b0(F.bym[x.month]):'—')+'</td><td class="n">'+b0(x.pay)+'</td><td class="n '+(x.rec-x.pay>=0?'pos':'neg')+'">'+b0(x.rec-x.pay)+'</td></tr>').join('')+'</tbody></table></div>'+
+      '<p class="hint">เงินโอน SMT นับตามวันที่ สปสช. โอน อาจเข้าบัญชีเงินบำรุงจริงคนละเดือน (ผ่านบัญชีเงินรอจัดสรร UC)</p></div>';}
+  if(C&&C.ap&&C.ap.cats.length)h+='<div class="card"><h3>หนี้ค้างชำระ ณ '+dTh(C.ap.asof)+'</h3><table><thead><tr><th>หมวด</th><th class="n">บาท</th></tr></thead><tbody>'+C.ap.cats.map(c=>'<tr><td>'+esc(c.cat)+'</td><td class="n">'+b0(c.v)+'</td></tr>').join('')+'<tr><td><b>รวม</b></td><td class="n"><b>'+b0(C.ap.total)+'</b></td></tr></tbody></table></div>';
+  // แผนเงินบำรุงเทียบจริง
+  if(PL){let cp=0,ca=0;const used=r2(PL.actual.reduce((a,v)=>a+v,0)+PL.off.reduce((a,v)=>a+v,0));
+    h+='<div class="card"><h3>แผนเงินบำรุงเทียบใช้จริง</h3><p class="sub">งบตามแผน '+b0(PL.budget)+' บาท ('+b0(PL.n)+' กิจกรรม) · ใช้แล้ว '+b0(used)+' บาท ('+pc(used,PL.budget)+') · ข้อมูลใช้จริงถึงเดือน '+(PL.lastMo?FYM[PL.lastMo-1]:'—')+' · จากระบบแผนเงินบำรุง (รวมรายการนอกแผน)</p>'+
+      '<div class="scroll"><table><thead><tr><th>เดือน</th><th class="n">แผน</th><th class="n">ใช้จริง</th><th class="n">นอกแผน</th><th class="n">ต่างจากแผน</th><th class="n">แผนสะสม</th><th class="n">ใช้สะสม</th></tr></thead><tbody>'+
+      FYM.map((m,i)=>{const a=PL.actual[i]+PL.off[i],has=i<PL.lastMo;cp+=PL.plan[i];if(has)ca+=a;return '<tr><td>'+m+'</td><td class="n">'+b0(PL.plan[i])+'</td><td class="n">'+(has?b0(PL.actual[i]):'')+'</td><td class="n">'+(has&&PL.off[i]?b0(PL.off[i]):'')+'</td><td class="n '+(has?(a<=PL.plan[i]?'pos':'neg'):'')+'">'+(has?b0(a-PL.plan[i]):'')+'</td><td class="n">'+b0(cp)+'</td><td class="n">'+(has?b0(ca):'')+'</td></tr>'}).join('')+'</tbody></table></div></div>';}
+  h+='<p class="hint">อ่านจากชีต CashDash และแผนเงินบำรุงแบบอ่านอย่างเดียว · <a href="#" onclick="CASHD=null;render();return false">อ่านข้อมูลใหม่</a></p>';
+  $('page').innerHTML=h;
+}
+
 /* ===================== หน้า: นำเข้าไฟล์ ===================== */
 function pUpload(){
   const dr=D.drive||{};
@@ -629,10 +693,11 @@ function pSet(){
   const s=D.settings,dr=D.drive||{};
   $('page').innerHTML='<div class="card"><h3>ความปลอดภัย</h3><div class="grid2" style="gap:0 14px"><div><label>จำเครื่อง (วัน)</label><input id="sD" type="number" value="'+s.DEVICE_DAYS+'"></div><div><label>ขอ PIN ใหม่ทุก (ชั่วโมง)</label><input id="sH" type="number" value="'+s.PIN_HOURS+'"></div><div><label>ใส่ PIN ผิดได้ (ครั้ง)</label><input id="sM" type="number" value="'+s.PIN_MAX+'"></div></div>'+
     '<h3 style="margin-top:16px">โฟลเดอร์ Google Drive รับไฟล์</h3><p class="sub">'+(dr.ready?'ใช้อยู่: <a href="'+esc(dr.url)+'" target="_blank" rel="noopener">เปิดโฟลเดอร์</a>':'ยังไม่ได้ตั้ง')+' · วางลิงก์โฟลเดอร์ใหม่เพื่อเปลี่ยน (เจ้าของสคริปต์ต้องเปิดโฟลเดอร์นั้นได้)</p><input id="sF" placeholder="https://drive.google.com/drive/folders/…" value="">'+
+    '<h3 style="margin-top:16px">เชื่อมข้อมูลหน้ากระแสเงิน (อ่านอย่างเดียว)</h3><p class="sub">วางลิงก์ Google Sheet ของ CashDash และระบบแผนเงินบำรุง · FundTrack อ่านอย่างเดียว ไม่แก้ข้อมูลในชีตนั้น · ว่าง = ไม่เชื่อม</p><div class="grid2" style="gap:0 14px"><div><label>ชีต CashDash</label><input id="sC" value="'+esc(s.CASH_SHEET_ID||'')+'" placeholder="ลิงก์หรือ ID ของชีต"></div><div><label>ชีตแผนเงินบำรุง</label><input id="sP" value="'+esc(s.PLAN_SHEET_ID||'')+'" placeholder="ลิงก์หรือ ID ของชีต"></div></div>'+
     '<div class="row" style="margin-top:14px"><button class="btn" onclick="saveSet()">บันทึกตั้งค่า</button><button class="btn d" onclick="if(confirm(\'ให้ทุกเครื่องต้องยืนยัน OTP ใหม่?\'))api(\'forceLogoutAll\',[TOKEN]).then(()=>toast(\'สั่งออกจากระบบทุกเครื่องแล้ว\')).catch(e=>toast(e.message))">บังคับออกจากระบบทุกเครื่อง</button></div><div id="sm2"></div>'+
     '<p class="hint" style="margin-top:14px">ตัวอ่านไฟล์ v'+esc(D.parser)+' · server v'+esc(D.version)+' · หน้าเว็บ '+VERSION+'</p></div>';
 }
-function saveSet(){api('saveSettings',[TOKEN,{DEVICE_DAYS:$('sD').value,PIN_HOURS:$('sH').value,PIN_MAX:$('sM').value,FOLDER_ID:$('sF').value.trim()},FY]).then(()=>{toast('บันทึกแล้ว');render()}).catch(e=>msgEl('sm2',e.message))}
+function saveSet(){api('saveSettings',[TOKEN,{DEVICE_DAYS:$('sD').value,PIN_HOURS:$('sH').value,PIN_MAX:$('sM').value,FOLDER_ID:$('sF').value.trim(),CASH_SHEET_ID:$('sC').value.trim(),PLAN_SHEET_ID:$('sP').value.trim()},FY]).then(r=>{CASHD=null;return r}).then(()=>{toast('บันทึกแล้ว');render()}).catch(e=>msgEl('sm2',e.message))}
 let LOG=null,LOGQ='';
 function pLog(){
   if(!LOG){$('page').innerHTML='<div class="card"><p class="hint">กำลังโหลด…</p></div>';api('getAudit',[TOKEN]).then(a=>{LOG=a;render()}).catch(e=>toast(e.message));return}

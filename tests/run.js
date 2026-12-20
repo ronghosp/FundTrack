@@ -4,7 +4,7 @@ const G=require('./gas'), M=require('./mock');
 const root=path.join(__dirname,'..');
 const ctx=vm.createContext(Object.assign({}, G.g));
 vm.runInContext(fs.readFileSync(path.join(root,'gas/Parse.gs'),'utf8'),ctx,{filename:'Parse.gs'});
-vm.runInContext(fs.readFileSync(path.join(root,'gas/Code.gs'),'utf8')+'\n;this.__api={setup,requestOtp,verifyOtp,setPin,unlock,whoami,loadAll,importFile,saveMap,processDriveNow,deleteFile,saveFund,savePlan,saveUnits,addManual,updateManual,deleteManual,addUser,updateUser,deleteUser,resetPin,saveSettings,getAudit,logout,doPost,rows_,FT};',ctx,{filename:'Code.gs'});
+vm.runInContext(fs.readFileSync(path.join(root,'gas/Code.gs'),'utf8')+'\n;this.__api={setup,requestOtp,verifyOtp,setPin,unlock,whoami,loadAll,importFile,saveMap,processDriveNow,deleteFile,saveFund,savePlan,saveUnits,addManual,updateManual,deleteManual,addUser,updateUser,deleteUser,resetPin,saveSettings,getCash,getAudit,logout,doPost,rows_,FT};',ctx,{filename:'Code.gs'});
 const A=ctx.__api, FT=A.FT;
 if(fs.readFileSync(path.join(root,'gas/Parse.gs'),'utf8').split('\n').slice(1).join('\n')!==fs.readFileSync(path.join(root,'parse.js'),'utf8')){console.log('✗ gas/Parse.gs ไม่ตรงกับ parse.js');process.exit(1);}
 let pass=0, fail=0;
@@ -213,6 +213,34 @@ throws(()=>A.loadAll(tIns,'',0),/AUTH_OTP/,'ผู้ใช้ถูกปิด
 const log=A.getAudit(T); const acts=new Set(log.map(x=>x.action));
 ['เข้าระบบด้วย OTP','ตั้ง PIN','PIN ผิด','เข้าใช้ด้วย PIN','นำเข้า REP','นำเข้า STM','ประมวลผลไฟล์ใน Drive','แก้กองทุน','ตั้งเป้ารายได้','บันทึกรายรับเอง','แก้รายรับที่บันทึกเอง','แก้รายชื่อหน่วยงาน','ตั้งค่า','ลบข้อมูลไฟล์','แก้ผู้ใช้','เพิ่มผู้ใช้']
   .forEach(a=>ok(acts.has(a),'log: '+a));
+
+sec('กระแสเงิน (ชีตจำลอง อ่านอย่างเดียว)');
+{const E=G.extBooks, d=(y,m,dd)=>new Date(Date.UTC(y,m-1,dd,5));
+E.CASHX={Bal:[['date','acct','group','bal','month'],[d(2026,11,30),'A1','ใช้ได้จริง',1000000,'2026-11'],[d(2026,12,15),'A1','ใช้ได้จริง',1200000,'2026-12'],[d(2026,12,15),'A2','ใช้ได้จริง',300000,'2026-12'],[d(2026,12,15),'A3','ผูกวัตถุประสงค์',500000,'2026-12']],
+ MSnap:[['asof','sheet','sec','item','group','amount','ord'],[d(2026,12,12),'s','fund','ก','เงินบำรุง (ใช้ได้)',1400000,1],[d(2026,12,12),'s','fund','ข','เงินรอจัดสรร (UC)',800000,2],[d(2026,12,12),'s','debt_total','รวม','',650000,3]],
+ MTx:[['fy','month','type','group','item','cat','amount','other'],[2570,'2026-10','รับ','g','i','เงินโอน',3000000,false],[2570,'2026-10','รับ','g','i','โอนจากบัญชีอื่น',999999,false],[2570,'2026-10','จ่าย','g','i','ค่ายา',2500000,false],[2570,'2026-10','รับ','g','i','x',777,true],[2570,'2026-11','จ่าย','g','i','ค่ายา',2700000,false]],
+ AP:[['asof','no','date','doc','vendor','cat','amount'],[d(2026,11,1),1,'','','v','ยา',1],[d(2026,12,10),1,'','','v','ยา',400000],[d(2026,12,10),2,'','','v','วัสดุ',250000]],
+ Plans:[['id','kind','title','amount','due','status'],['p1','แผนจ่ายเงิน','จ่ายค่าตอบแทน',500000,'2027-01-15','รอดำเนินการ'],['p2','แผนรับเงิน','รับคืน',100000,'2027-02-01','เสร็จแล้ว'],['p3','งานที่ต้องทำ','ทำรายงาน',0,'2027-01-01','รอดำเนินการ']]};
+const pr=['id','unit','code','name','type','budget',1,2,3,4,5,6,7,8,9,10,11,12,'owner'];
+E.PLANX={Plan:[pr,['a','u','c','n','t',1200,100,100,100,100,100,100,100,100,100,100,100,100,'o'],['b','u','c','n','t',600,50,50,50,50,50,50,50,50,50,50,50,50,'o']],
+ Actual:[['id','mo','amt'],['a',1,90],['a',2,120],['b',1,50]], OffPlan:[['id','mo','x','y','amt','','','','status'],['o1',2,'','',30,'','','',''],['o2',3,'','',999,'','','','ยกเลิก']]};
+throws(()=>A.getCash(tIns),/ไม่มีสิทธิ์|AUTH/,'งานประกันดูหน้ากระแสเงินไม่ได้');
+let c0=A.getCash(T); ok(!c0.linked.cash&&!c0.linked.plan&&!c0.cash,'ยังไม่เชื่อมชีต');
+throws(()=>A.saveSettings(T,{DEVICE_DAYS:30,PIN_HOURS:4,PIN_MAX:5,CASH_SHEET_ID:'BAD'},0),/เปิดชีตCashDashไม่ได้/,'ลิงก์ชีตเปิดไม่ได้ → แจ้ง');
+A.saveSettings(T,{DEVICE_DAYS:30,PIN_HOURS:4,PIN_MAX:5,CASH_SHEET_ID:'https://docs.google.com/spreadsheets/d/CASHX/edit#gid=0',PLAN_SHEET_ID:'PLANX'},0);
+ok(G.props().CASH_SHEET_ID==='CASHX'&&G.props().PLAN_SHEET_ID==='PLANX','เก็บ ID ชีตจากลิงก์');
+ok(A.loadAll(T,'',0).settings.CASH_SHEET_ID==='CASHX','admin เห็น ID ชีตในตั้งค่า');
+const c=A.getCash(T), C=c.cash, P=c.plan;
+ok(c.errors.length===0,'อ่านได้ไม่มีข้อผิดพลาด');
+ok(C.balDate==='2026-12-15'&&C.usable===1500000&&C.restricted===500000&&C.total===2000000,'เงินใช้ได้จริงวันล่าสุด');
+ok(C.snap.asof==='2026-12-12'&&C.snap.pending===800000&&C.snap.debt===650000,'ฐานะจากรายงานการเงิน');
+ok(C.months.length===2&&C.months[0].rec===3000000&&C.months[0].pay===2500000&&C.months[1].pay===2700000,'รับ-จ่ายรายเดือน ไม่นับโอนระหว่างบัญชีและเงินบัญชีอื่น');
+ok(C.ap.asof==='2026-12-10'&&C.ap.n===2&&C.ap.total===650000&&C.ap.cats[0].cat==='ยา','หนี้ค้างชำระวันล่าสุด');
+ok(C.plans.length===1&&C.plans[0].due==='2027-01-15','แผนรับ/จ่ายที่ยังไม่เสร็จเท่านั้น');
+ok(P.budget===1800&&P.n===2&&P.plan[0]===150&&P.actual[0]===140&&P.actual[1]===120&&P.off[1]===30&&P.off[2]===0&&P.lastMo===2,'แผนเทียบใช้จริง ไม่นับนอกแผนที่ยกเลิก');
+const snap=JSON.stringify(E);A.getCash(T);ok(JSON.stringify(E)===snap,'ไม่แก้ข้อมูลในชีตต้นทาง');
+const o3=JSON.parse(A.doPost({postData:{contents:JSON.stringify({fn:'getCash',args:[T]})}}).getContent()); ok(o3.ok&&o3.result.cash.usable===1500000,'เรียกผ่าน doPost');
+A.saveSettings(T,{DEVICE_DAYS:30,PIN_HOURS:4,PIN_MAX:5,PLAN_SHEET_ID:''},0); ok(!G.props().PLAN_SHEET_ID&&A.getCash(T).linked.cash,'ยกเลิกเชื่อมชีตแผน');}
 
 sec('PIN ผิดครบ 5 ครั้ง');
 for(let i=0;i<4;i++) throws(()=>A.unlock(T,'000111'),/เหลือ/,'PIN ผิดครั้งที่ '+(i+1));
