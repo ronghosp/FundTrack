@@ -167,6 +167,31 @@ ok(A.rows_('StmRep').some(x=>x.fund==='TEST-FUND' && Number(x.recv)===250) && A.
 ok(inbox.files.length===1 && inbox.sub[0].files.filter(f=>!/^_tmp_/.test(f.name)).length===3,'ย้ายไฟล์ที่ประมวลผลแล้ว ไฟล์ที่ไม่รู้จักยังอยู่');
 ok(inbox.sub[0].files.filter(f=>/^_tmp_/.test(f.name)).every(f=>f.trashed),'ลบไฟล์ชั่วคราว');
 
+sec('รายงานการโอนเงิน SMT');
+const smt1=M.smt({rows:[
+  {seq:1,date:'18 ธ.ค. 2569',batch:'0533',doc:'6906_OP_01',amt:300,net:300,bank:380},
+  {seq:'',doc:'6906_OP_01_อุทธรณ์',amt:80,net:80},
+  {seq:2,date:'15 ธ.ค. 2569',batch:'0474',doc:'DKTP7099100001',amt:500,hold:500,net:0,bank:0},
+  {seq:3,date:'08 ต.ค. 2569',batch:'0002',doc:'6909_IP_04',amt:1000,deduct:100,net:900,wait:50,bank:900}]});
+const ps=FT.parse(smt1,'nhso_1.xlsx');
+ok(ps.kind==='SMT' && ps.hcode==='11166' && ps.from==='2026-10-01' && ps.to==='2026-12-20','อ่านหัวรายงาน SMT '+JSON.stringify([ps.kind,ps.hcode,ps.from,ps.to]));
+ok(ps.items.length===4 && ps.sum.batches===3 && ps.sum.net===1280 && ps.sum.hold===500 && ps.sum.deduct===100 && ps.sum.wait===50 && !ps.issues.length,'อ่านรายการ SMT + ยอดรวมตรง '+JSON.stringify(ps.sum)+JSON.stringify(ps.issues));
+ok(ps.items[1].date==='2026-12-18' && ps.items[1].batch==='0533' && ps.items[1].key==='6906_OP_01','แถวต่อของ batch ใช้วันที่/batch ของแถวบน และตัดคำว่า อุทธรณ์ ในคีย์');
+ok(FT.stmToSmt('11166_OPUCS256906_01')==='6906_OP_01' && FT.stmToSmt('11166_IPUCS256911_6')==='6911_IP_06' && FT.stmToSmt('11166_OPSSS256906_01')==='','แปลงเลข STM (UC) เป็นเลขงวด SMT');
+ok(FT.toDate('5 พ.ย. 2569')==='2026-11-05' && FT.toDate('5 พฤศจิกายน 2569')==='2026-11-05','อ่านวันที่แบบ 5 พ.ย. 2569');
+const smtBad=M.smt({rows:[{seq:1,date:'18 ธ.ค. 2569',batch:'1',doc:'X',amt:10,net:10,bank:10}]}); smtBad.Sheets['Report Data'].__rows.slice(-1)[0][12]=999;
+ok(FT.parse(smtBad,'x.xlsx').issues.some(x=>/ยอดรวม net/.test(x.t)),'เตือนเมื่อยอดรวมในไฟล์ไม่ตรง');
+r=A.importFile(T,JSON.parse(JSON.stringify(ps)),2570);
+ok(r.result.kind==='SMT' && A.rows_('Smt').length===4 && r.data.smt.rows.length===4 && r.data.fys.includes(2570),'บันทึก SMT');
+ok(r.data.stmDocs.some(x=>x.docNo==='11166_OPUCS256906_01' && x.recv===480) && Array.isArray(r.data.repSum),'ส่งยอด STM ราย เลขที่เอกสาร ไว้เทียบ SMT '+JSON.stringify(r.data.stmDocs));
+const ps2=FT.parse(M.smt({from:'01/12/2569',to:'20/12/2569',rows:[{seq:1,date:'18 ธ.ค. 2569',batch:'0533',doc:'6906_OP_01',amt:300,net:300,bank:300},{seq:2,date:'19 ธ.ค. 2569',batch:'0600',doc:'6911_IP_06',amt:700,net:700,bank:700}]}),'nhso_2.xlsx');
+r=A.importFile(T,JSON.parse(JSON.stringify(ps2)),2570);
+ok(r.result.replaced===3 && A.rows_('Smt').length===3 && A.rows_('Smt').some(x=>x.date==='2026-10-08'),'นำเข้าช่วงวันที่ซ้อน = แทนที่เฉพาะช่วงนั้น (ต.ค. ยังอยู่) '+r.result.replaced);
+throws(()=>A.importFile(T,{kind:'SMT',items:[]},0),/ไม่มีรายการ/,'ปฏิเสธ SMT ว่าง');
+const fS=A.loadAll(T,'',2570).files.find(f=>f.kind==='SMT' && f.file==='nhso_2.xlsx');
+A.deleteFile(T,fS.id,2570); ok(A.rows_('Smt').length===1,'ลบไฟล์ SMT ลบรายการของไฟล์นั้น');
+ok(A.getAudit(T).some(x=>x.action==='นำเข้า SMT'),'log: นำเข้า SMT');
+
 sec('admin แก้ไข + log');
 A.saveFund(T,{code:'NAP',name:'HIV (NAP)',group:'UC',unit:'Lab',basis:'auto'},0);
 ok(A.rows_('Funds').find(f=>f.code==='NAP').unit==='Lab','ผูกกองทุนกับหน่วยงาน');

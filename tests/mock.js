@@ -39,4 +39,12 @@ function odd(rows=[]){
   const data=rows.map((r,i)=>[i+1,'HN99999','นาย ทดสอบ ปลอม','1234567890123',r.svc,r.per||'ROUND-01',r.claim,r.paid]);
   return {SheetNames:['ข้อมูล'],Sheets:{'ข้อมูล':{__rows:top.concat(data,[['','','','','รวม','',0,0]])}}};
 }
-module.exports={rep,stm,pay,odd};
+// รายงานการโอนเงินงบกองทุน (SMT › Export Excel) — ยอดปลอมทั้งหมด · rows: [{seq,date,batch,doc,fund,sub,amt,hold,deduct,net,wait,bank}] (seq ว่าง = แถวต่อของ batch เดิม)
+function smt({from='01/10/2569', to='20/12/2569', rows=[], total=true}){
+  const top=[['รายงานเอกสารการโอนเงินแยกตามหน่วยงาน'],['เขตพื้นที่ เขต 1 เชียงใหม่ จังหวัด แพร่'],['หน่วยบริการ 11166 โรงพยาบาลทดสอบ '],['วันที่โอนตั้งแต่ '+from+' ถึง '+to],
+    ['ลำดับ','วันที่โอน','Batch No.','งวด/เลขที่เบิกจ่าย','รหัสผังบัญชี สป.สธ.','กองทุน','กองทุนย่อยเฉพาะด้าน','จำนวนเงิน','ชะลอการโอน','รายการหักจากยอดโอนเงิน','หลักประกันสัญญา','ภาษี','คงเหลือ','จำนวนเงินรอหักกลบ','เงินโอนเข้าบัญชี']];
+  const n=k=>rows.reduce((a,r)=>a+(r[k]||0),0);
+  const data=rows.map(r=>[r.seq===undefined?'':r.seq,r.seq===''?'':r.date||'',r.seq===''?'':r.batch||'',r.doc,'4301020105.228',r.fund||'กองทุนทดสอบ',r.sub||'ย่อยทดสอบ',r.amt,r.hold||0,r.deduct||0,0,0,r.net,r.wait||0,r.bank||0]);
+  return {SheetNames:['Report Data'],Sheets:{'Report Data':{__rows:top.concat(data,total?[['รวม','','','','','','',n('amt'),n('hold'),n('deduct'),0,0,n('net'),n('wait'),n('bank')]]:[])}}};
+}
+module.exports={rep,stm,pay,odd,smt};

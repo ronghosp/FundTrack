@@ -47,6 +47,7 @@ const g = {
   Session:{getEffectiveUser:()=>({getEmail:()=>'owner@gmail.com'})},
   ContentService:{createTextOutput:s=>({s,setMimeType(){return this;},getContent(){return s;}}),MimeType:{JSON:'json'}},
   MailApp:{sendEmail:o=>mails.push(o),getRemainingDailyQuota:()=>99},
+  GmailApp:{getAliases:()=>['noreply@pscloudlab.com'],sendEmail:(to,subject,body,opt)=>mails.push(Object.assign({to,subject,body},opt||{}))},
   DriveApp:{createFolder:n=>mkFolder(n),getFolderById:id=>{if(!folders[id])throw new Error('no folder');return folders[id];},getFileById:id=>driveFiles[id]},
   Drive:{Files:{copy:(meta,id)=>{const src=driveFiles[id];const t=mkFile(folders[meta.parents[0]],meta.name,src.wb,'application/vnd.google-apps.spreadsheet');return{id:t.getId()};}}},
   MimeType:{GOOGLE_SHEETS:'application/vnd.google-apps.spreadsheet'}, Logger:{log:()=>{}}, console,

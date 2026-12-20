@@ -70,7 +70,7 @@ input,select,textarea{width:100%;padding:9px 10px;border:1px solid var(--bo);bor
 .bars .tp{height:3px;background:#edf1f8;border-radius:2px;overflow:hidden;margin-top:2px}.bars .tp i{display:block;height:100%;background:#94a3b8}
 .bars .ft{font-size:12px;color:var(--mut)}
 .bebar{height:8px;border-radius:4px;background:#edf1f8;overflow:hidden;margin:6px 0}.bebar i{display:block;height:100%;background:var(--g)}
-ul.ins{margin:0;padding-left:1.2em;line-height:1.75}ul.ins li{margin-bottom:6px}
+ul.ins,ol.ins{margin:0 0 10px;padding-left:1.2em;line-height:1.75}ul.ins li,ol.ins li{margin-bottom:6px}
 .drop{border:2px dashed var(--b);border-radius:12px;background:#f7faff;padding:26px;text-align:center;cursor:pointer}
 .drop.on{background:var(--bl)}
 .drop b{color:var(--bd);font-size:16px}
@@ -121,10 +121,10 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.2.3';
+const VERSION='v1.3.0';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
-let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait';
+let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait',SMF='match';
 try{TOKEN=localStorage.getItem('rk_fund_token')||''}catch(e){}
 function setToken(t){TOKEN=t||'';try{t?localStorage.setItem('rk_fund_token',t):localStorage.removeItem('rk_fund_token')}catch(e){}}
 
@@ -255,6 +255,7 @@ const PAGES=[
  {id:'units',ic:'🏥',t:'รายหน่วยงาน'},
  {id:'notpaid',ic:'⛔',t:'ไม่ชดเชย / สาเหตุ'},
  {id:'recon',ic:'🔁',t:'กระทบยอด REP ↔ STM'},
+ {id:'smt',ic:'🏦',t:'เงินโอนจริง (SMT)'},
  {sec:'ข้อมูล'},
  {id:'upload',ic:'⬆️',t:'นำเข้าไฟล์ / Google Drive'},
  {id:'manual',ic:'✍️',t:'บันทึกรายรับเอง'},
@@ -283,7 +284,7 @@ function render(){
   const pg=PAGES.find(p=>p.id===CUR)||PAGES[1];$('ttl').textContent=pg.ic+' '+pg.t;
   const needData=['dash','funds','units','notpaid','recon'];
   if(needData.includes(CUR)&&X&&!X.rows.length&&!D.stmRep.length&&!D.manual.length){$('page').innerHTML='<div class="card"><h3>ยังไม่มีข้อมูลปีงบ '+FY+'</h3><p class="hint">นำเข้าไฟล์ REP / STM ที่หน้า “นำเข้าไฟล์” หรือให้งานประกันวางไฟล์ในโฟลเดอร์ Google Drive</p><button class="btn s" onclick="go(\'upload\')">ไปหน้านำเข้าไฟล์</button></div>';return}
-  ({dash:pDash,funds:pFunds,units:pUnits,notpaid:pNotpaid,recon:pRecon,upload:pUpload,manual:pManual,files:pFiles,setup:pSetup,users:pUsers,set:pSet,log:pLog}[CUR]||pDash)();
+  ({dash:pDash,funds:pFunds,units:pUnits,notpaid:pNotpaid,recon:pRecon,smt:pSmt,upload:pUpload,manual:pManual,files:pFiles,setup:pSetup,users:pUsers,set:pSet,log:pLog}[CUR]||pDash)();
 }
 function kpi(t,v,n,cls){return '<div class="kpi '+(cls||'')+'">'+t+'<span class="v">'+v+'</span><span class="n">'+(n||'')+'</span></div>'}
 
@@ -372,10 +373,53 @@ function pRecon(){
   $('page').innerHTML=h;
 }
 
+/* ===================== หน้า: เงินโอนจริง (SMT) ===================== */
+function smtRows(){if(!D.smt||!D.smt.rows)return [];const c=D.smt.cols;return D.smt.rows.map(r=>{const o={};c.forEach((k,i)=>o[k]=r[i]);return o})}
+function pSmt(){
+  const all=smtRows(),L=all.filter(x=>FT.fy(String(x.date).slice(0,7))===FY);
+  const how='<ol class="ins"><li>เปิดเว็บ smt.nhso.go.th › รายงานการโอนเงินงบกองทุน (ไม่ต้อง login)</li><li>กด “ค้นหาหน่วยบริการ” ใส่รหัส 11166 เลือกปีงบและช่วงวันที่ แล้วกดค้นหา</li><li>กด Export Excel แล้วนำไฟล์เข้าที่หน้า “นำเข้าไฟล์” · นำเข้าช่วงวันที่เดิมซ้ำได้ ระบบแทนที่ข้อมูลช่วงนั้นให้</li></ol>';
+  if(!all.length){$('page').innerHTML='<div class="card"><h3>ยังไม่มีข้อมูลเงินโอนจาก SMT</h3><p class="sub">ข้อมูลนี้ไม่ดึงเอง ดาวน์โหลดเมื่ออยากดูแล้วนำเข้า</p>'+how+'<button class="btn s" onclick="go(\'upload\')">ไปหน้านำเข้าไฟล์</button></div>';return}
+  const sm=(a,k)=>r2(a.reduce((s,x)=>s+(typeof k==='function'?k(x):(+x[k]||0)),0));
+  const last=all.map(x=>x.date).sort().pop(),bat=new Set(L.map(x=>x.date+'|'+x.batch+'|'+x.seq)).size;
+  // จับคู่งวด: SMT (ทุกปีงบ) ↔ STM ราย เลขที่เอกสาร / REP ราย REP No.
+  const S={};all.forEach(x=>{const o=S[x.key]=S[x.key]||{key:x.key,got:0,net:0,hold:0,deduct:0,last:'',fy:0,fund:x.fund};o.got+=x.net+x.deduct;o.net+=x.net;o.hold+=x.hold;o.deduct+=x.deduct;if(x.date>o.last)o.last=x.date;if(FT.fy(x.date.slice(0,7))===FY)o.fy=1});
+  const M={};(D.stmDocs||[]).forEach(d=>{const k=FT.stmToSmt(d.docNo)||String(d.docNo).toUpperCase();const o=M[k]=M[k]||{key:k,src:'STM',ref:[],fund:d.fund,per:d.period,exp:0};o.ref.push(d.docNo);o.exp+=d.recv;if(d.period>o.per)o.per=d.period});
+  (D.repSum||[]).forEach(r=>{if(M[r.rep])return;M[r.rep]={key:r.rep,src:'REP',ref:[r.rep],fund:r.fund,per:'',exp:r.paid}});
+  const rows=Object.values(M).filter(m=>(m.per&&FT.fy(m.per)===FY)||(S[m.key]&&S[m.key].fy)).map(m=>{const t=S[m.key];return Object.assign({},m,{got:t?r2(t.got):null,last:t?t.last:'',diff:t?r2(t.got-m.exp):null})});
+  const ok=rows.filter(x=>x.got!=null&&Math.abs(x.diff)<1),bad=rows.filter(x=>x.got!=null&&Math.abs(x.diff)>=1),none=rows.filter(x=>x.got==null);
+  const nomatch=Object.values(S).filter(x=>x.fy&&!M[x.key]);
+  const follow=L.filter(x=>x.hold||x.deduct||x.wait||x.net<0);
+  let h='<div class="take">เงินโอนจริงจาก SMT ข้อมูลถึงวันที่ <b>'+dTh(last)+'</b> · ปีงบ '+FY+' โอนแล้ว <b>'+b0(bat)+'</b> ครั้ง เข้าบัญชี <b>'+b2(sm(L,'net'))+' บาท</b>'+
+    '<br>งวดที่มี STM/REP ในระบบ: ตรงกัน '+ok.length+' · ยอดต่างกัน '+bad.length+' · ยังไม่เห็นเงินโอน '+none.length+' งวด</div>';
+  h+='<div class="kpis">'+kpi('โอนเข้าบัญชีแล้ว',mb(sm(L,'net'))+'<small>ล้าน</small>',b0(bat)+' ครั้ง · '+b0(L.length)+' รายการ','hl')+
+    kpi('ยอดตามงวด',mb(sm(L,'amt'))+'<small>ล้าน</small>','ก่อนชะลอ/หัก')+
+    kpi('ชะลอการโอน',b2(sm(L,'hold'))+'<small>บาท</small>',L.filter(x=>x.hold).length+' รายการ')+
+    kpi('หักจากยอดโอน',b2(sm(L,'deduct'))+'<small>บาท</small>',L.filter(x=>x.deduct).length+' รายการ')+
+    kpi('เงินรอหักกลบ',b2(sm(L,'wait'))+'<small>บาท</small>',L.filter(x=>x.wait).length+' รายการ')+'</div>';
+  const tabs=[['match','เทียบงวด STM/REP'],['none','ยังไม่เห็นเงินโอน'],['nomatch','SMT ไม่มีในระบบ'],['follow','ชะลอ / หัก / รอหักกลบ'],['fund','รายกองทุน'],['list','รายการโอนทั้งหมด']];
+  h+='<div class="card"><div class="seg" style="margin-bottom:10px;flex-wrap:wrap">'+tabs.map(([k,l])=>'<button class="'+(SMF===k?'on':'')+'" onclick="SMF=\''+k+'\';render()">'+l+'</button>').join('')+'</div>';
+  const tb=(head,list,row,note)=>(note?'<p class="sub">'+note+'</p>':'')+'<div class="scroll h"><table><thead><tr>'+head+'</tr></thead><tbody>'+(list.length?list.slice(0,800).map(x=>'<tr>'+row(x)+'</tr>').join(''):'<tr><td colspan="9" class="hint">ไม่มีรายการ</td></tr>')+'</tbody></table></div>'+(list.length>800?'<p class="hint">แสดง 800 รายการแรก</p>':'');
+  const st=x=>x.got==null?'<span class="pill w">ยังไม่เห็นเงินโอน</span>':Math.abs(x.diff)<1?'<span class="pill r">ตรงกัน</span>':'<span class="pill p">ต่างกัน</span>';
+  const mrow=x=>'<td>'+esc(x.key)+'<div class="mini">'+esc(x.src)+' '+esc(x.ref.join(', '))+'</div></td><td>'+esc(x.fund)+(x.per?'<div class="mini">'+mTh(x.per)+'</div>':'')+'</td><td class="n">'+b2(x.exp)+'</td><td class="n">'+(x.got==null?'—':b2(x.got))+'</td><td class="n'+(x.diff<=-1?' neg':'')+'">'+(x.diff==null?'—':b2(x.diff))+'</td><td>'+(x.last?dTh(x.last):'—')+'</td><td>'+st(x)+'</td>';
+  const mhead='<th>เลขงวด SMT</th><th>กองทุน</th><th class="n">ตาม STM/REP</th><th class="n">SMT ได้จริง</th><th class="n">ผลต่าง</th><th>โอนล่าสุด</th><th>สถานะ</th>';
+  const note='จับคู่ STM ด้วยเลขงวด เช่น 11166_IPUCS256911_06 ↔ 6911_IP_06 และ REP ด้วย REP No. · “ได้จริง” = คงเหลือ + ยอดที่ถูกหักไปใช้หนี้อื่น (รวมรายการอุทธรณ์ของงวดเดียวกัน)';
+  if(SMF==='match')h+=tb(mhead,rows.sort((a,b)=>(a.got==null)-(b.got==null)||Math.abs(b.diff||0)-Math.abs(a.diff||0)),mrow,note);
+  else if(SMF==='none')h+=tb(mhead,none.sort((a,b)=>(a.per||'').localeCompare(b.per||'')),mrow,'งวดที่มี STM/REP ในระบบแต่ยังไม่พบในไฟล์ SMT ที่นำเข้า — ถ้าข้อมูล SMT ยังไม่ครอบคลุมช่วงวันที่โอน ให้ดาวน์โหลดเพิ่ม');
+  else if(SMF==='nomatch')h+=tb('<th>เลขงวด SMT</th><th>กองทุน</th><th class="n">ได้จริง</th><th>โอนล่าสุด</th>',nomatch.sort((a,b)=>b.got-a.got),x=>'<td>'+esc(x.key)+'</td><td>'+esc(x.fund)+'</td><td class="n">'+b2(x.got)+'</td><td>'+dTh(x.last)+'</td>','เงินที่โอนมาแล้วแต่ยังไม่มีไฟล์ STM/REP ของงวดนั้นในระบบ (เช่น เงินจัดสรรล่วงหน้า หรือยังไม่ได้นำเข้าไฟล์)');
+  else if(SMF==='fund'){const G={};L.forEach(x=>{const o=G[x.fund]=G[x.fund]||{fund:x.fund,n:0,amt:0,hold:0,deduct:0,wait:0,net:0};o.n++;['amt','hold','deduct','wait','net'].forEach(k=>o[k]+=x[k])});
+    h+=tb('<th>กองทุน</th><th class="n">รายการ</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ</th><th class="n">หัก</th><th class="n">รอหักกลบ</th><th class="n">เข้าบัญชี</th>',Object.values(G).sort((a,b)=>b.net-a.net),x=>'<td>'+esc(x.fund)+'</td><td class="n">'+x.n+'</td><td class="n">'+b2(x.amt)+'</td><td class="n">'+b2(x.hold)+'</td><td class="n">'+b2(x.deduct)+'</td><td class="n">'+b2(x.wait)+'</td><td class="n">'+b2(x.net)+'</td>')}
+  else{const list=(SMF==='follow'?follow:L).slice().sort((a,b)=>b.date.localeCompare(a.date));
+    h+=tb('<th>วันที่โอน</th><th>Batch</th><th>งวด/เลขที่เบิกจ่าย</th><th>กองทุน</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ</th><th class="n">หัก</th><th class="n">รอหักกลบ</th><th class="n">คงเหลือ</th>',list,
+      x=>'<td>'+dTh(x.date)+'</td><td>'+esc(x.batch)+'</td><td>'+esc(x.doc)+'</td><td>'+esc(x.fund)+'<div class="mini">'+esc(x.sub)+'</div></td><td class="n">'+b2(x.amt)+'</td><td class="n">'+(x.hold?b2(x.hold):'')+'</td><td class="n">'+(x.deduct?b2(x.deduct):'')+'</td><td class="n">'+(x.wait?b2(x.wait):'')+'</td><td class="n'+(x.net<0?' neg':'')+'">'+b2(x.net)+'</td>',
+      SMF==='follow'?'เงินที่ถูกชะลอ ถูกหัก หรือรอหักกลบ — ดูรายละเอียดหรือสอบถามผู้รับผิดชอบที่หน้า SMT (คอลัมน์ รายละเอียดการโอนเงิน)':'')}
+  h+='</div><div class="card"><h3>อัปเดตข้อมูล SMT</h3>'+how+'</div>';
+  $('page').innerHTML=h;
+}
+
 /* ===================== หน้า: นำเข้าไฟล์ ===================== */
 function pUpload(){
   const dr=D.drive||{};
-  let h=(D.version&&D.version<'1.2.1'?'<div class="msg wn">โค้ดฝั่ง Apps Script ยังเป็นรุ่น '+esc(D.version)+' — วาง Code.gs และ Parse.gs รุ่นใหม่แล้ว Deploy เวอร์ชันใหม่ เพื่อให้จำการเลือกคอลัมน์และอ่านไฟล์ใน Drive แบบใหม่ได้</div>':'')+'<div class="card"><h3>อัปโหลดไฟล์ REP / STM จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…) และ Statement (STM_…) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
+  let h=(D.version&&D.version<'1.2.1'?'<div class="msg wn">โค้ดฝั่ง Apps Script ยังเป็นรุ่น '+esc(D.version)+' — วาง Code.gs และ Parse.gs รุ่นใหม่แล้ว Deploy เวอร์ชันใหม่ เพื่อให้จำการเลือกคอลัมน์และอ่านไฟล์ใน Drive แบบใหม่ได้</div>':'')+'<div class="card"><h3>อัปโหลดไฟล์ REP / STM / SMT จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…), Statement (STM_…) และรายงานการโอนเงินจาก SMT (Export Excel) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
     '<div class="drop" id="drop" onclick="$(\'fin\').click()"><b>วางไฟล์ที่นี่ หรือกดเพื่อเลือกไฟล์</b><div class="hint">.xlsx / .xls</div></div><input type="file" id="fin" class="hide" multiple accept=".xlsx,.xls" onchange="readFiles(this.files);this.value=\'\'">'+
     '<div class="files" id="upq">'+upqHtml()+'</div>'+(UPQ.some(u=>u.p&&u.ok&&!u.done)?'<div class="row" style="margin-top:12px"><button class="btn" onclick="saveAll()">บันทึกทุกไฟล์ที่พร้อม</button><button class="btn gh" onclick="UPQ=[];render()">ล้างรายการ</button></div>':'')+'<div id="upm"></div></div>';
   h+='<div class="card"><h3>รับไฟล์จาก Google Drive</h3>'+(dr.ready?
@@ -395,7 +439,8 @@ function upqHtml(){return UPQ.map((u,i)=>{const p=u.p;
   if(!p&&u.wb)return mapHtml(u,i);
   if(!p)return '<div class="fbox"><b>'+esc(u.name)+'</b> <span class="hint">กำลังอ่าน…</span></div>';
   const lv={er:'er',wn:'wn',in:'in'};
-  const sum=p.kind==='REP'?'REP · กองทุน <b>'+esc(p.fund)+'</b>'+(p.fundName?' ('+esc(p.fundName)+')':'')+' · '+b0(p.sum.n)+' รายการ '+b0(p.sum.cases)+' ราย · เรียกเก็บ '+b2(p.sum.claim)+' · ชดเชย '+b2(p.sum.paid)+' · ไม่ชดเชย '+b2(p.sum.notpaid)+(p.months&&p.months.length?' · เดือนบริการ '+p.months.map(mTh).join(', '):'')
+  const sum=p.kind==='SMT'?'รายงานการโอนเงิน SMT · หน่วยบริการ '+esc(p.hcode||'—')+' · โอนวันที่ '+dTh(p.from)+' ถึง '+dTh(p.to)+' · '+b0(p.sum.batches)+' ครั้ง '+b0(p.sum.n)+' รายการ · เข้าบัญชี '+b2(p.sum.net)+(p.sum.hold?' · ชะลอ '+b2(p.sum.hold):'')+(p.sum.deduct?' · หัก '+b2(p.sum.deduct):'')+(p.sum.wait?' · รอหักกลบ '+b2(p.sum.wait):'')
+    :p.kind==='REP'?'REP · กองทุน <b>'+esc(p.fund)+'</b>'+(p.fundName?' ('+esc(p.fundName)+')':'')+' · '+b0(p.sum.n)+' รายการ '+b0(p.sum.cases)+' ราย · เรียกเก็บ '+b2(p.sum.claim)+' · ชดเชย '+b2(p.sum.paid)+' · ไม่ชดเชย '+b2(p.sum.notpaid)+(p.months&&p.months.length?' · เดือนบริการ '+p.months.map(mTh).join(', '):'')
     :'STM · <b>'+esc(p.docNo)+'</b> · '+esc(p.fund)+' งวด '+mTh(p.period)+' · '+p.reps.length+' REP · '+b0(p.sum.items)+' รายการ · รับจริง '+b2(p.sum.recv)+(p.sum.recvAppeal?' (ปกติ '+b2(r2(p.sum.recv-p.sum.recvAppeal))+' · อุทธรณ์ '+b2(p.sum.recvAppeal)+')':'');
   return '<div class="fbox'+(u.done?' ok':'')+'"><b>'+esc(u.name)+'</b>'+(u.done?' <span class="pill r">บันทึกแล้ว</span>':'')+'<div class="mini">'+sum+'</div>'+
     (p.issues||[]).map(x=>'<div class="msg '+(lv[x.lv]||'in')+'">'+esc(x.t)+'</div>').join('')+
@@ -439,7 +484,7 @@ function mapApply(i,auto){const u=UPQ[i],p=FT.parseMapped(u.wb,u.name,u.map);p.f
   if(u.ok&&!auto)api('saveMap',[TOKEN,FT.mapSig(u.wb,u.map),u.map]).then(r=>{if(D)D.maps=r.maps}).catch(e=>toast(e.message));
   if(!auto)render()}
 function mapEdit(i){const u=UPQ[i];if(!u.map)u.map=FT.mapGuess(u.wb);if(u.p&&u.p.fund&&!u.map.fund)u.map.fund=u.p.fund;u.p=null;u.ok=false;render()}
-function saveOne(i){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY]).then(r=>{u.done=1;u.wb=null;const x=r.result;const ys=[...new Set((u.p.kind==='REP'?u.p.months||[]:[u.p.period]).filter(Boolean).map(FT.fy))].filter(y=>y&&y!==FY);u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'')+(ys.length?' · ข้อมูลอยู่ในปีงบ '+ys.join(', ')+' เลือกปีงบที่มุมบนเพื่อดู':'');render()}).catch(e=>{toast(e.message)})}
+function saveOne(i){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY]).then(r=>{u.done=1;u.wb=null;const x=r.result;const ys=[...new Set((u.p.kind==='STM'?[u.p.period]:u.p.months||[]).filter(Boolean).map(FT.fy))].filter(y=>y&&y!==FY);u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'')+(ys.length?' · ข้อมูลอยู่ในปีงบ '+ys.join(', ')+' เลือกปีงบที่มุมบนเพื่อดู':'');render()}).catch(e=>{toast(e.message)})}
 async function saveAll(){for(let i=0;i<UPQ.length;i++){const u=UPQ[i];if(u.p&&u.ok&&!u.done){try{await saveOne(i)}catch(e){break}}}}
 function procDrive(){api('processDriveNow',[TOKEN,FY]).then(r=>{const x=r.report;toast('สำเร็จ '+x.processed.length+' ไฟล์'+(x.errors.length?' · ไม่สำเร็จ '+x.errors.length:''));render()}).catch(e=>msgEl('drm',e.message))}
 
@@ -467,7 +512,7 @@ function delMan(id){if(confirm('ลบรายการนี้?'))api('delete
 function pFiles(){
   const ad=isAdmin();
   $('page').innerHTML='<div class="card"><h3>ไฟล์ที่นำเข้าแล้ว</h3><p class="sub">ลบไฟล์ = ลบข้อมูลที่มาจากไฟล์นั้น (ถ้าเคยแทนที่ข้อมูลเก่า ให้นำเข้าไฟล์เก่าใหม่)</p><div class="scroll h"><table><thead><tr><th>เวลา</th><th>ไฟล์</th><th>ชนิด</th><th>กองทุน / งวด</th><th class="n">รายการ</th><th class="n">ชดเชย/รับ</th><th>จาก</th>'+(ad?'<th></th>':'')+'</tr></thead><tbody>'+
-    D.files.map(f=>'<tr><td class="mini">'+esc(f.ts)+'</td><td>'+esc(f.file)+((f.issues||[]).length?'<div class="mini">'+f.issues.map(x=>esc(x.t)).join('<br>')+'</div>':'')+'</td><td><span class="pill '+(f.kind==='STM'?'b':'r')+'">'+esc(f.kind)+'</span></td><td>'+esc(f.fund)+'<div class="mini">'+(f.period?esc(f.period):'')+' '+esc(f.docNo||f.round||'')+'</div></td><td class="n">'+b0(f.n)+'</td><td class="n">'+b2(f.paid)+'</td><td class="mini">'+esc(f.by)+'<br>'+esc(f.source)+'</td>'+
+    D.files.map(f=>'<tr><td class="mini">'+esc(f.ts)+'</td><td>'+esc(f.file)+((f.issues||[]).length?'<div class="mini">'+f.issues.map(x=>esc(x.t)).join('<br>')+'</div>':'')+'</td><td><span class="pill '+(f.kind==='STM'?'b':f.kind==='SMT'?'w':'r')+'">'+esc(f.kind)+'</span></td><td>'+esc(f.fund)+'<div class="mini">'+(f.period?esc(f.period):'')+' '+esc(f.docNo||f.round||'')+'</div></td><td class="n">'+b0(f.n)+'</td><td class="n">'+b2(f.paid)+'</td><td class="mini">'+esc(f.by)+'<br>'+esc(f.source)+'</td>'+
       (ad?'<td><button class="btn d" onclick="delFile('+q(f.id)+','+q(f.file)+')">ลบ</button></td>':'')+'</tr>').join('')+'</tbody></table></div></div>';
 }
 function delFile(id,n){if(confirm('ลบข้อมูลจากไฟล์ '+n+' ออกจากระบบ?'))api('deleteFile',[TOKEN,id,FY]).then(()=>{toast('ลบแล้ว');render()}).catch(e=>toast(e.message))}

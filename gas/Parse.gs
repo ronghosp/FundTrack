@@ -4,7 +4,8 @@
  * ไม่อ่านคอลัมน์ HN / AN / PID / ชื่อ-สกุล — ข้อมูลที่ส่งออกจากตัวอ่านจึงไม่มีข้อมูลระบุตัวผู้ป่วย
  */
 var FT = (function () {
-  var PARSER = '1.2.3';
+  var PARSER = '1.3.0';
+  var TH_SM = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
   var TH_M = ['มกราคม','กุมภาพันธ์','มีนาคม','เมษายน','พฤษภาคม','มิถุนายน','กรกฎาคม','สิงหาคม','กันยายน','ตุลาคม','พฤศจิกายน','ธันวาคม'];
 
   function s(v) { return v == null ? '' : String(v).replace(/[\s\u00a0]+/g, ' ').trim(); }
@@ -33,6 +34,8 @@ var FT = (function () {
     if (m) return ymd(+m[3], +m[2], +m[1]);
     m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
     if (m) return ymd(+m[1], +m[2], +m[3]);
+    m = t.match(/^(\d{1,2})\s*([ก-๙.]+)\s*(\d{4})$/);   // '18 ธ.ค. 2569' หรือ '18 ธันวาคม 2569'
+    if (m) { var mo = TH_SM.indexOf(m[2]) + 1 || TH_M.indexOf(m[2]) + 1 || TH_SM.indexOf(m[2] + '.') + 1; if (mo) return ymd(+m[3], mo, +m[1]); }
     return '';
   }
   /** เดือน 'yyyy-MM' → ปีงบประมาณ (พ.ศ.) */
@@ -297,6 +300,60 @@ var FT = (function () {
     return out;
   }
 
+  /* ---------- รายงานการโอนเงินงบกองทุน (Smart Money Transfer: smt.nhso.go.th › Export Excel) = เงินที่โอนเข้าบัญชีจริง ---------- */
+  function smtHead(rows) { return findRow(rows, function (x) { return x === 'วันที่โอน'; }, 30); }
+  function isSmt(wb) {
+    for (var i = 0; i < wb.SheetNames.length; i++) {
+      var rows = rowsOf(wb, wb.SheetNames[i]), h = smtHead(rows);
+      if (h >= 0 && (rows[h] || []).map(k).some(function (x) { return x.indexOf('เงินโอนเข้าบัญชี') === 0; })) return wb.SheetNames[i];
+    }
+    return '';
+  }
+  /** เลขงวดของ SMT → คีย์จับคู่ (ตัดคำว่า อุทธรณ์ ท้ายเลข) เช่น '6911_OP_02_อุทธรณ์' → '6911_OP_02' */
+  function smtKey(doc) { return s(doc).toUpperCase().replace(/[\s_\-]*อุทธรณ์$/, '').replace(/\s+/g, ' '); }
+  /** เลขที่เอกสาร STM → เลขงวดแบบ SMT (เดาจากรูปแบบ) เช่น '11166_IPUCS256911_06' → '6911_IP_06' */
+  function stmToSmt(docNo) {
+    var m = String(docNo || '').match(/^\d{5}_(OP|IP)UCS\d{2}(\d{2})(\d{2})_(\d+)$/);   // เฉพาะสิทธิ UC (SMT เป็นเงินของ สปสช.)
+    return m ? m[2] + m[3] + '_' + m[1] + '_' + ('0' + (+m[4])).slice(-2) : '';
+  }
+  function parseSmt(wb, fileName, sheet) {
+    var rows = rowsOf(wb, sheet), issues = [], hi = smtHead(rows), H = heads(rows, hi, 1);
+    var c = {seq: col(H, /^ลำดับ/), date: col(H, /^วันที่โอน/), batch: col(H, /^batch/i), doc: col(H, /^งวด/), acct: col(H, /^รหัสผังบัญชี/),
+      fund: col(H, /^กองทุน$/), sub: col(H, /^กองทุนย่อย/), amt: col(H, /^จำนวนเงิน$/), hold: col(H, /^ชะลอ/), deduct: col(H, /^รายการหัก/),
+      guar: col(H, /^หลักประกัน/), tax: col(H, /^ภาษี$/), net: col(H, /^คงเหลือ$/), wait: col(H, /รอหักกลบ/), bank: col(H, /^เงินโอนเข้าบัญชี/)};
+    ['date', 'doc', 'amt', 'net'].forEach(function (x) { if (c[x] < 0) issues.push({lv: 'er', t: 'ไม่พบคอลัมน์ ' + x + ' ในรายงานการโอนเงิน (SMT)'}); });
+    var hc = '', from = '', to = '';
+    for (var i = 0; i < hi; i++) (rows[i] || []).forEach(function (v) {
+      var t = s(v), m = t.match(/หน่วยบริการ\s*(\d{5})/); if (m && !hc) hc = m[1];
+      m = t.match(/ตั้งแต่\s*(\d{1,2}\/\d{1,2}\/\d{4})\s*ถึง\s*(\d{1,2}\/\d{1,2}\/\d{4})/); if (m) { from = toDate(m[1]); to = toDate(m[2]); }
+    });
+    var out = {kind: 'SMT', parser: PARSER, file: s(fileName), fund: 'SMT', fundName: 'เงินโอนจริง (SMT)', hcode: hc, from: from, to: to, items: [], total: null, issues: issues};
+    var last = {seq: '', date: '', batch: ''}, nums = ['amt', 'hold', 'deduct', 'guar', 'tax', 'net', 'wait', 'bank'];
+    for (i = hi + 1; i < rows.length; i++) {
+      var r = rows[i] || [], first = s(r[0]);
+      if (/^รวม/.test(first) || (!first && /^รวม/.test(s(cell(r, c.doc))))) {
+        out.total = {}; nums.forEach(function (x) { out.total[x] = num(cell(r, c[x])); }); continue;
+      }
+      var doc = s(cell(r, c.doc)); if (!doc && s(cell(r, c.amt)) === '') continue;
+      var seq = s(cell(r, c.seq)).replace(/\.0+$/, ''), dt = toDate(cell(r, c.date)), bt = s(cell(r, c.batch));
+      if (seq) last = {seq: seq, date: dt, batch: bt};   // แถวต่อของ batch เดิม (เซลล์ merge ว่าง) ใช้ค่าบรรทัดบน
+      else { if (dt) last.date = dt; if (bt) last.batch = bt; }
+      var it = {seq: last.seq, date: last.date, batch: last.batch, doc: doc, key: smtKey(doc), acct: s(cell(r, c.acct)), fund: s(cell(r, c.fund)), sub: s(cell(r, c.sub))};
+      nums.forEach(function (x) { it[x] = num(cell(r, c[x])); });
+      if (!it.date) { issues.push({lv: 'wn', t: 'แถว ' + (i + 1) + ': อ่านวันที่โอนไม่ได้ (' + s(cell(r, c.date)) + ')'}); continue; }
+      out.items.push(it);
+    }
+    var sum = {n: out.items.length, batches: 0}, bs = {}, months = {};
+    nums.forEach(function (x) { sum[x] = Math.round(out.items.reduce(function (a, y) { return a + y[x]; }, 0) * 100) / 100; });
+    out.items.forEach(function (y) { bs[y.date + '|' + y.batch + '|' + y.seq] = 1; months[y.date.slice(0, 7)] = 1; });
+    sum.batches = Object.keys(bs).length; out.sum = sum; out.months = Object.keys(months).sort();
+    if (!from && out.items.length) { var ds = out.items.map(function (y) { return y.date; }).sort(); out.from = ds[0]; out.to = ds[ds.length - 1]; }
+    if (!out.items.length) issues.push({lv: 'er', t: 'ไม่พบรายการโอนเงินในไฟล์ SMT'});
+    if (out.total) ['amt', 'net', 'bank'].forEach(function (x) { if (Math.abs(out.total[x] - sum[x]) > 1) issues.push({lv: 'wn', t: 'ยอดรวม ' + x + ' ในไฟล์ (' + out.total[x] + ') ไม่เท่าผลรวมรายการ (' + sum[x] + ')'}); });
+    if (Math.abs(sum.net - sum.bank) > 1) issues.push({lv: 'wn', t: 'ยอดคงเหลือรวม (' + sum.net + ') ไม่เท่าเงินโอนเข้าบัญชีรวม (' + sum.bank + ')'});
+    return out;
+  }
+
   /* ---------- ไฟล์รูปแบบอื่น: ผู้ใช้เลือกคอลัมน์เอง ---------- */
   var PERSONAL = /^(HN|AN|PID|CID)$|VCTID|เลขบัตร|บัตรประชาชน|ชื่อ|สกุล|ที่อยู่|โทร/i;   // คอลัมน์ข้อมูลส่วนบุคคล: ไม่ให้เลือก ไม่อ่าน
   function guessHead(rows) {
@@ -394,9 +451,11 @@ var FT = (function () {
     if (isStm(wb)) return parseStm(wb, fileName);
     var ps = isPay(wb);
     if (ps) return parsePay(wb, fileName, ps);
-    return {kind: '', file: s(fileName), issues: [{lv: 'er', t: 'ไม่รู้จักรูปแบบไฟล์ (รองรับ REP แบบ INDIVIDUAL, STM และรายงานสรุปการขอเบิกชดเชยรายบุคคล ของ สปสช.)'}]};
+    var ms = isSmt(wb);
+    if (ms) return parseSmt(wb, fileName, ms);
+    return {kind: '', file: s(fileName), issues: [{lv: 'er', t: 'ไม่รู้จักรูปแบบไฟล์ (รองรับ REP แบบ INDIVIDUAL, STM, รายงานสรุปการขอเบิกชดเชยรายบุคคล และรายงานการโอนเงิน SMT ของ สปสช.)'}]};
   }
 
-  return {PARSER: PARSER, parse: parse, toDate: toDate, num: num, fy: fy, thMonth: thMonth, heads: heads, docInfo: docInfo, payInfo: payInfo, mapGuess: mapGuess, mapCols: mapCols, mapSig: mapSig, mapFind: mapFind, parseMapped: parseMapped, TH_M: TH_M};
+  return {PARSER: PARSER, parse: parse, toDate: toDate, num: num, fy: fy, thMonth: thMonth, heads: heads, docInfo: docInfo, payInfo: payInfo, smtKey: smtKey, stmToSmt: stmToSmt, mapGuess: mapGuess, mapCols: mapCols, mapSig: mapSig, mapFind: mapFind, parseMapped: parseMapped, TH_M: TH_M};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = FT;

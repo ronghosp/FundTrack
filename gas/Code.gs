@@ -6,7 +6,7 @@
  * ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * PDPA: ตัวอ่านไฟล์ไม่เก็บ HN / AN / เลขบัตรประชาชน / ชื่อผู้ป่วย — เก็บเฉพาะ Trans ID, REP No., วันที่รับบริการ, สิทธิ, ยอดเงิน, สาเหตุ
  */
-const VERSION = '1.2.4';   // 1.2.4: ส่งเมลในชื่อ noreply@pscloudlab.com
+const VERSION = '1.3.0';   // 1.3.0: นำเข้ารายงานการโอนเงิน SMT (เงินโอนเข้าบัญชีจริง) · 1.2.4: ส่งเมลในชื่อ noreply@pscloudlab.com
 const TZ = 'Asia/Bangkok';
 const APP = 'ติดตามรับเงินกองทุน รพ.ร้องกวาง';
 
@@ -20,6 +20,8 @@ const S = {
              k:['fileId','docNo','period','fund','right','opip','rep','type','cases','claim','recv','src']},
   StmItems: {h:['id ไฟล์','เลขที่เอกสาร','งวด (เดือน)','กองทุน','REP No.','Trans ID','วันที่รับบริการ','สิทธิ','PROJCODE','เรียกเก็บ','ยอดชดเชยทั้งสิ้น','ประเภท'],
              k:['fileId','docNo','period','fund','rep','tran','svc','right','proj','claim','paid','kind']},
+  Smt:      {h:['id ไฟล์','วันที่โอน','Batch No.','ลำดับ','งวด/เลขที่เบิกจ่าย','คีย์จับคู่','รหัสผังบัญชี สป.สธ.','กองทุน','กองทุนย่อยเฉพาะด้าน','จำนวนเงิน','ชะลอการโอน','หักจากยอดโอน','หลักประกันสัญญา','ภาษี','คงเหลือ','เงินรอหักกลบ','เงินโอนเข้าบัญชี'],
+             k:['fileId','date','batch','seq','doc','key','acct','fund','sub','amt','hold','deduct','guar','tax','net','wait','bank']},
   Funds:    {h:['รหัสกองทุน','ชื่อกองทุน','กลุ่มสิทธิ','หน่วยงานรับผิดชอบ','ฐานนับรายได้ (auto/STM/REP/บันทึกเอง)','ใช้งาน','หมายเหตุ'], k:['code','name','group','unit','basis','active','note']},
   Units:    {h:['หน่วยงาน','ลำดับ'], k:['name','ord']},
   Plans:    {h:['ปีงบ (พ.ศ.)','รหัสกองทุน','เป้ารายได้ทั้งปี (บาท)','บันทึกโดย','เวลา'], k:['fy','code','target','by','ts']},
@@ -29,7 +31,7 @@ const S = {
   AuditLog: {h:['เวลา','ผู้ใช้','การกระทำ','รายละเอียด'], k:['ts','email','action','detail']}
 };
 const TEXT_COLS = {Files:['id','file','fund','period','docNo','round'], Claims:['key','fileId','rep','tran','seq','fund','right','svc','month','code'],
-  StmRep:['fileId','docNo','period','fund','rep'], StmItems:['fileId','docNo','period','fund','rep','tran','svc','proj'], Funds:['code'], Plans:['code'], Manual:['id','month','code']};
+  StmRep:['fileId','docNo','period','fund','rep'], StmItems:['fileId','docNo','period','fund','rep','tran','svc','proj'], Smt:['fileId','date','batch','seq','doc','key','acct'], Funds:['code'], Plans:['code'], Manual:['id','month','code']};
 const DT_KEYS = ['ts','created','lastUsed','pinSetAt'];
 const ROLES = {admin:'ผู้บริหาร (ผอ.)', insurance:'งานประกัน (นำเข้าไฟล์)'};
 const UNITS_DEFAULT = ['LR','ER','OPD','IPD+โภชนากร','บปอ.+ควบคุมโรค','แผนไทย','กายภาพบำบัด','เภสัชกร','ทันตกรรม','Lab','ประกัน'];
@@ -86,7 +88,13 @@ function db_(){
   const id = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
   return id ? SpreadsheetApp.openById(id) : null;
 }
-function sh_(n){ const ss = db_(); if (!ss) throw new Error('ยังไม่ได้รัน setup'); return ss.getSheetByName(n); }
+function sh_(n){ const ss = db_(); if (!ss) throw new Error('ยังไม่ได้รัน setup');
+  let sh = ss.getSheetByName(n);
+  if (!sh && S[n] && n === 'Smt') {   // ชีตที่เพิ่มในรุ่นใหม่: สร้างให้เองโดยไม่ต้องรัน setup ซ้ำ
+    sh = ss.insertSheet(n); sh.getRange(1,1,1,S[n].h.length).setValues([S[n].h]).setFontWeight('bold'); sh.setFrozenRows(1);
+    (TEXT_COLS[n]||[]).forEach(k => { const c = S[n].k.indexOf(k)+1; sh.getRange(1,c,sh.getMaxRows(),1).setNumberFormat('@'); });
+  }
+  return sh; }
 function rows_(n){
   const sh = sh_(n), K = S[n].k; if (!sh || sh.getLastRow()<2) return [];
   return sh.getRange(2,1,sh.getLastRow()-1,K.length).getValues().map((v,i)=>{
@@ -253,6 +261,16 @@ function boot_(u, fy){
   out.stmOnly = stmItems.filter(x=>fyOf_(str_(x.period))===fy && str_(x.tran) && !repTran[str_(x.tran)]).slice(0,3000)
     .map(x=>({tran:str_(x.tran),rep:str_(x.rep),fund:str_(x.fund),period:str_(x.period),svc:str_(x.svc),claim:num_(x.claim),paid:num_(x.paid),kind:str_(x.kind)}));
   out.stmItemsCount = stmItems.filter(x=>fyOf_(str_(x.period))===fy).length;
+  // ---------- เงินโอนจริง (SMT): ส่งทุกปีงบเพื่อจับคู่งวดที่โอนข้ามปีงบ ----------
+  const smtCols = ['date','batch','seq','doc','key','fund','sub','amt','hold','deduct','tax','net','wait'];
+  const smt = rows_('Smt');
+  smt.forEach(r=>{ const y=fyOf_(str_(r.date).slice(0,7)); if (y) fys[y]=1; });
+  out.smt = {cols:smtCols, rows:smt.map(r=>smtCols.map(k=>['amt','hold','deduct','tax','net','wait'].indexOf(k)>=0 ? num_(r[k]) : str_(r[k])))};
+  // ยอดพึงรับตาม STM ราย เลขที่เอกสาร (ทุกปีงบ) และยอดชดเชยราย REP No. (ทุกปีงบ) ไว้เทียบกับ SMT
+  const stmDocs = {}; stmRep.forEach(r=>{ const d=str_(r.docNo); const o=stmDocs[d]=stmDocs[d]||{docNo:d, period:str_(r.period), fund:str_(r.fund), recv:0}; o.recv+=num_(r.recv); });
+  out.stmDocs = Object.keys(stmDocs).map(d=>{ const o=stmDocs[d]; o.recv=r2_(o.recv); return o; });
+  const repSum = {}; claimsAll.forEach(c=>{ const k=str_(c.rep).toUpperCase(); if (!k) return; const o=repSum[k]=repSum[k]||{paid:0, fund:str_(c.fund)}; o.paid+=num_(c.paid)-num_(c.recall); });
+  out.repSum = Object.keys(repSum).map(k=>({rep:k, fund:repSum[k].fund, paid:r2_(repSum[k].paid)}));
   out.manual = rows_('Manual').map(m=>manualOut_(m)).filter(m=>fyOf_(m.month)===fy);
   out.plans = rows_('Plans').map(p=>({fy:num_(p.fy),code:str_(p.code),target:num_(p.target),by:str_(p.by),ts:str_(p.ts)}));
   out.fy = fy; out.fys = Object.keys(fys).map(Number).sort((a,b)=>b-a);
@@ -271,7 +289,8 @@ function getAudit(token){ auth_(token,['admin']); return rows_('AuditLog').slice
 /* ======================= นำเข้าไฟล์ ======================= */
 /** ตรวจ/ทำความสะอาดผลอ่านไฟล์ (มาจากหน้าเว็บหรือจาก Parse.gs) — เก็บเฉพาะฟิลด์ที่กำหนด */
 function clean_(p){
-  if (!p || (p.kind!=='REP' && p.kind!=='STM')) err_('ไฟล์ไม่ใช่ REP หรือ STM');
+  if (!p || (p.kind!=='REP' && p.kind!=='STM' && p.kind!=='SMT')) err_('ไฟล์ไม่ใช่ REP, STM หรือรายงานการโอนเงิน SMT');
+  if (p.kind==='SMT') return cleanSmt_(p);
   const fund = txt_(p.fund,20).toUpperCase().replace(/[^A-Z0-9\-_]/g,'') || (p.kind==='REP'?'ECLAIM':'STM');
   const o = {kind:p.kind, file:txt_(p.file,200), fund:fund, fundName:txt_(p.fundName,120), round:txt_(p.round,60),
     issues:(Array.isArray(p.issues)?p.issues:[]).slice(0,30).map(x=>({lv:txt_(x&&x.lv,4),t:txt_(x&&x.t,300)}))};
@@ -293,6 +312,19 @@ function clean_(p){
   }
   return o;
 }
+function cleanSmt_(p){
+  const o = {kind:'SMT', file:txt_(p.file,200), fund:'SMT', fundName:'เงินโอนจริง (SMT)', round:txt_(p.hcode,10),
+    issues:(Array.isArray(p.issues)?p.issues:[]).slice(0,30).map(x=>({lv:txt_(x&&x.lv,4),t:txt_(x&&x.t,300)}))};
+  if (!Array.isArray(p.items) || !p.items.length) err_('ไฟล์ SMT ไม่มีรายการโอนเงิน');
+  if (p.items.length > 20000) err_('ไฟล์ใหญ่เกินไป');
+  o.items = p.items.map(x=>{ const it = {date:isDate_(x.date)?str_(x.date):'', batch:txt_(x.batch,20), seq:txt_(x.seq,10), doc:txt_(x.doc,80), acct:txt_(x.acct,30), fund:txt_(x.fund,120), sub:txt_(x.sub,160)};
+    it.key = FT.smtKey(it.doc); ['amt','hold','deduct','guar','tax','net','wait','bank'].forEach(k=>it[k]=num_(x[k])); return it; }).filter(x=>x.date);
+  if (!o.items.length) err_('ไฟล์ SMT ไม่มีวันที่โอน');
+  const ds = o.items.map(x=>x.date).sort();
+  o.from = isDate_(p.from) ? str_(p.from) : ds[0]; o.to = isDate_(p.to) ? str_(p.to) : ds[ds.length-1];
+  if (o.from > ds[0]) o.from = ds[0]; if (o.to < ds[ds.length-1]) o.to = ds[ds.length-1];
+  return o;
+}
 function ensureFund_(code, name, right){
   const f = find_('Funds','code',code);
   if (f) { if (!str_(f.name) && name) { f.name = name; write_('Funds',f); } return; }
@@ -302,7 +334,16 @@ function ensureFund_(code, name, right){
 function importCore_(by, source, p){
   const id = newId_('F'), ts = nowTxt_();
   let sum;
-  if (p.kind==='REP') {
+  if (p.kind==='SMT') {   // แทนที่ข้อมูลโอนเงินเดิมในช่วงวันที่ของไฟล์นี้ทั้งหมด (ดาวน์โหลดซ้ำช่วงเดิมได้ ไม่ซ้ำซ้อน)
+    const inRange = r => { const d = str_(r.date); return d >= p.from && d <= p.to; };
+    const old = rows_('Smt'), keep = old.filter(r=>!inRange(r)).map(strip_);
+    if (keep.length !== old.length) rewrite_('Smt', keep);
+    append_('Smt', p.items.map(x=>Object.assign({fileId:id}, x)));
+    sum = {n:p.items.length, replaced:old.length-keep.length, claim:0, paid:0, notpaid:0};
+    p.items.forEach(x=>{ sum.claim+=x.amt; sum.paid+=x.net; sum.notpaid+=x.hold+x.deduct; });
+    append_('Files',[{id:id, ts:ts, kind:'SMT', file:p.file, fund:'SMT', period:p.from+' ถึง '+p.to, docNo:'', round:p.round, by:by, source:source,
+      n:p.items.length, claim:r2_(sum.claim), paid:r2_(sum.paid), notpaid:r2_(sum.notpaid), issues:JSON.stringify(p.issues)}]);
+  } else if (p.kind==='REP') {
     const items = p.items.map(x=>Object.assign({key:x.tran+'|'+x.seq+'|'+x.item, fileId:id, fund:p.fund, month:x.svc?x.svc.slice(0,7):''}, x));
     const keys = {}; items.forEach(x=>keys[x.key]=1);
     const old = rows_('Claims'), keep = old.filter(r=>!keys[str_(r.key)]).map(strip_);
@@ -360,7 +401,7 @@ function deleteFile(token, id, fy){
   return lock_(()=>{
     const f = find_('Files','id',id); if (!f) err_('ไม่พบไฟล์');
     let n = 0;
-    ['Claims','StmRep','StmItems'].forEach(s=>{ const all=rows_(s), keep=all.filter(r=>str_(r.fileId)!==id); if (keep.length!==all.length){ n+=all.length-keep.length; rewrite_(s, keep.map(strip_)); } });
+    ['Claims','StmRep','StmItems','Smt'].forEach(s=>{ const all=rows_(s), keep=all.filter(r=>str_(r.fileId)!==id); if (keep.length!==all.length){ n+=all.length-keep.length; rewrite_(s, keep.map(strip_)); } });
     delRow_('Files', find_('Files','id',id)._r);
     audit_(u.email,'ลบข้อมูลไฟล์', str_(f.file)+' ('+str_(f.kind)+' '+str_(f.fund)+') · '+n+' แถว');
     return {ok:true, data:boot_(u,fy)};
