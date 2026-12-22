@@ -186,11 +186,39 @@ ok(r.result.kind==='SMT' && A.rows_('Smt').length===4 && r.data.smt.rows.length=
 ok(r.data.stmDocs.some(x=>x.docNo==='11166_OPUCS256906_01' && x.recv===480) && Array.isArray(r.data.repSum),'ส่งยอด STM ราย เลขที่เอกสาร ไว้เทียบ SMT '+JSON.stringify(r.data.stmDocs));
 const ps2=FT.parse(M.smt({from:'01/12/2569',to:'20/12/2569',rows:[{seq:1,date:'18 ธ.ค. 2569',batch:'0533',doc:'6906_OP_01',amt:300,net:300,bank:300},{seq:2,date:'19 ธ.ค. 2569',batch:'0600',doc:'6911_IP_06',amt:700,net:700,bank:700}]}),'nhso_2.xlsx');
 r=A.importFile(T,JSON.parse(JSON.stringify(ps2)),2570);
+ok(r.needConfirm && r.needConfirm.lostN===2 && !r.result && A.rows_('Smt').length===4,'รายการเดิมจะหาย → ถามก่อน ยังไม่เขียน '+JSON.stringify(r.needConfirm));
+r=A.importFile(T,JSON.parse(JSON.stringify(ps2)),2570,true);
 ok(r.result.replaced===3 && A.rows_('Smt').length===3 && A.rows_('Smt').some(x=>x.date==='2026-10-08'),'นำเข้าช่วงวันที่ซ้อน = แทนที่เฉพาะช่วงนั้น (ต.ค. ยังอยู่) '+r.result.replaced);
 throws(()=>A.importFile(T,{kind:'SMT',items:[]},0),/ไม่มีรายการ/,'ปฏิเสธ SMT ว่าง');
 const fS=A.loadAll(T,'',2570).files.find(f=>f.kind==='SMT' && f.file==='nhso_2.xlsx');
 A.deleteFile(T,fS.id,2570); ok(A.rows_('Smt').length===1,'ลบไฟล์ SMT ลบรายการของไฟล์นั้น');
 ok(A.getAudit(T).some(x=>x.action==='นำเข้า SMT'),'log: นำเข้า SMT');
+
+sec('1.6.2: กันนำเข้าไฟล์ผิด / ข้อมูลหาย / บันทึกซ้ำ');
+{const cl=x=>JSON.parse(JSON.stringify(x)),sm=()=>JSON.stringify(A.rows_('Smt').map(x=>[x.date,x.doc,x.net]));
+ok(A.getAudit(T).some(x=>x.action==='ยืนยันแทนที่ข้อมูลเดิม'),'log: ผู้ใช้ยืนยันแทนที่');
+A.importFile(T,cl(ps),2570,true); const before=sm();
+r=A.importFile(T,cl(ps),2570); ok(r.result && r.result.replaced===4 && sm()===before,'ไฟล์เดิมซ้ำ: ไม่ถาม ไม่บวกซ้ำ');
+const more=cl(ps); more.items.push({seq:'9',date:'2026-12-19',batch:'0700',doc:'6911_IP_07',fund:'กองทุนทดสอบ',sub:'ย่อยทดสอบ',amt:70,hold:0,deduct:0,net:70,wait:0,bank:70}); more.items.forEach((x,i)=>x.seq=String(i+50));
+r=A.importFile(T,more,2570); ok(r.result && A.rows_('Smt').length===5,'ไฟล์ช่วงเดิมที่มีรายการเพิ่ม (ลำดับเปลี่ยน): ไม่ถาม'); const b5=sm();
+const oth=cl(ps); oth.hcode='10999'; throws(()=>A.importFile(T,oth,2570,true),/หน่วยบริการ 10999/,'ไฟล์ของ รพ.อื่น ไม่รับแม้กดยืนยัน');
+const noh=cl(ps); noh.hcode=''; throws(()=>A.importFile(T,noh,2570),/ไม่มีรหัสหน่วยบริการ/,'ไม่มีรหัสหน่วยบริการ ไม่รับ'); ok(sm()===b5,'ข้อมูลเดิมไม่เปลี่ยน');
+const one=cl(more); one.items=one.items.slice(0,1); one.items[0].fund='กองทุนเดียว'; r=A.importFile(tIns,one,2570); ok(r.needConfirm && r.needConfirm.lostN===5 && r.needConfirm.goneFunds.includes('กองทุนทดสอบ') && sm()===b5,'ไฟล์กรองกองทุนเดียว: ถามก่อน บอกกองทุนที่หาย');
+// เขียนไม่สำเร็จกลางทาง (จำลองหมดเวลา ทุกจังหวะที่เขียน)
+for(const [name,mk] of [['Smt',()=>A.importFile(T,cl(more),2570)],['Claims',()=>A.importFile(T,cl(p1),0)],['StmRep',()=>A.importFile(T,cl(p2),0,true)],['StmItems',()=>A.importFile(T,cl(p2),0,true)]]){
+  const sh=G.book.sheets[name],o=sh.getRange,n0=JSON.stringify(A.rows_(name).map(x=>x[Object.keys(x)[2]])); let cleared=0;
+  sh.getRange=function(...a){const g=o.apply(sh,a);const cc=g.clearContent.bind(g);g.clearContent=()=>{cleared++;return cc()};if(a[0]>=2)g.setValues=()=>{throw new Error('Exceeded maximum execution time')};return g;};
+  throws(mk,/maximum execution/,name+' เขียนไม่สำเร็จ'); sh.getRange=o; ok(!cleared && JSON.stringify(A.rows_(name).map(x=>x[Object.keys(x)[2]]))===n0,name+': ข้อมูลเดิมอยู่ครบ');}
+const s2=cl(p2); s2.reps=s2.reps.slice(0,1); s2.items=s2.items.slice(0,1); const nI=A.rows_('StmItems').length; r=A.importFile(T,s2,0); ok(r.needConfirm && r.needConfirm.kind==='STM' && A.rows_('StmItems').length===nI,'STM เลขเดิมแต่รายการน้อยลง: ถามก่อน');
+r=A.importFile(T,cl(p2),0); ok(r.result && A.rows_('StmItems').length===nI,'STM เดิมซ้ำ: ไม่ถาม ไม่บวกซ้ำ');
+// Drive: ถามไม่ได้ → ไม่นำเข้า ไฟล์ยังอยู่
+const f1=M.smt({rows:[{seq:1,date:'18 ธ.ค. 2569',batch:'0533',doc:'6906_OP_01',amt:300,net:300,bank:300}]}); G.mkFile(inbox,'smt_part.xlsx',f1); r=A.processDriveNow(T,2570);
+ok(r.report.errors.some(e=>/ข้อมูลเดิมจะหาย/.test(e.error)) && inbox.files.some(f=>f.name==='smt_part.xlsx') && sm()===b5,'Drive: ไฟล์ที่จะทำข้อมูลหาย ไม่นำเข้า ไฟล์ยังอยู่'); inbox.files=inbox.files.filter(f=>f.name!=='smt_part.xlsx');
+// บันทึกเองซ้ำ
+A.saveFund(T,{code:'DUP',name:'x',basis:'auto',active:true},0); const mm={month:'2026-11',code:'DUP',desc:'ทดสอบ',claim:0,recv:100,note:'',cid:'abc12345xyz'}, n1=A.rows_('Manual').length;
+A.addManual(tIns,mm,2570); r=A.addManual(tIns,mm,2570); ok(r.duplicate && A.rows_('Manual').length===n1+1,'บันทึกเองส่งซ้ำ (รหัสเดิม) เก็บครั้งเดียว'); A.addManual(tIns,Object.assign({},mm,{cid:'other567890'}),2570); ok(A.rows_('Manual').length===n1+2,'รายการเหมือนกันที่ตั้งใจบันทึกใหม่ เก็บได้');
+A.rows_('Manual').filter(x=>x.code==='DUP').reverse().forEach(x=>A.deleteManual(T,x.id,0)); A.deleteFile(T,A.loadAll(T,'',2570).files.find(f=>f.kind==='SMT').id,2570);
+const lk=G.g.LockService.getScriptLock; G.g.LockService.getScriptLock=()=>({waitLock(){throw new Error('Lock timeout: another process was holding the lock')},releaseLock(){}}); throws(()=>A.saveUnits(T,['ก'],0),/มีคนกำลังบันทึก/,'ล็อกไม่ว่าง แจ้งเป็นภาษาไทย'); G.g.LockService.getScriptLock=lk;}
 
 sec('admin แก้ไข + log');
 A.saveFund(T,{code:'NAP',name:'HIV (NAP)',group:'UC',unit:'Lab',basis:'auto'},0);

@@ -6,9 +6,10 @@
  * ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * PDPA: ตัวอ่านไฟล์ไม่เก็บ HN / AN / เลขบัตรประชาชน / ชื่อผู้ป่วย — เก็บเฉพาะ Trans ID, REP No., วันที่รับบริการ, สิทธิ, ยอดเงิน, สาเหตุ
  */
-const VERSION = '1.6.0';   // 1.6.0: หน้ากระแสเงิน อ่านชีต CashDash + แผนเงินบำรุง (อ่านอย่างเดียว ผู้บริหารเท่านั้น) · 1.3.0: นำเข้ารายงานการโอนเงิน SMT (เงินโอนเข้าบัญชีจริง) · 1.2.4: ส่งเมลในชื่อ noreply@pscloudlab.com
+const VERSION = '1.6.2';   // 1.6.2: ตรวจรหัสหน่วยบริการของไฟล์ SMT · เตือนก่อนแทนที่ถ้าข้อมูลเดิมจะหาย · เขียนชีตครั้งเดียว (หลุดกลางทางข้อมูลเดิมไม่หาย) · กันบันทึกรายรับซ้ำ · 1.6.0: หน้ากระแสเงิน อ่านชีต CashDash + แผนเงินบำรุง (อ่านอย่างเดียว ผู้บริหารเท่านั้น) · 1.3.0: นำเข้ารายงานการโอนเงิน SMT (เงินโอนเข้าบัญชีจริง) · 1.2.4: ส่งเมลในชื่อ noreply@pscloudlab.com
 const TZ = 'Asia/Bangkok';
 const APP = 'ติดตามรับเงินกองทุน รพ.ร้องกวาง';
+const HCODE = '11166';   // รหัสหน่วยบริการของโรงพยาบาล — เปลี่ยนได้ที่ Script Properties ชื่อ HCODE
 
 /* ======================= SCHEMA ======================= */
 const S = {
@@ -114,18 +115,22 @@ function append_(n, list){ if (!list.length) return; const sh=sh_(n), r0=sh.getL
 function write_(n,o){ sh_(n).getRange(o._r,1,1,S[n].k.length).setValues([toRow_(n,o)]); }
 function delRow_(n,r){ sh_(n).deleteRow(r); }
 function find_(n,k,v){ return rows_(n).find(o => String(o[k])===String(v)); }
-function rewrite_(n, list){   // เขียนทั้งชีตใหม่
-  const sh = sh_(n), w = S[n].k.length;
-  if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,w).clearContent();
-  if (list.length) { textFmt_(n,sh,2,list.length); sh.getRange(2,1,list.length,w).setValues(list.map(o=>toRow_(n,o))); }
+/** เขียนทั้งชีตใหม่ด้วย setValues ครั้งเดียว (แถวเก่าที่เกินเติมช่องว่างในคำสั่งเดียวกัน) — ไม่ล้างชีตก่อน ถ้าหลุดกลางทางข้อมูลเดิมยังอยู่ครบ */
+function rewrite_(n, list){
+  const sh = sh_(n), w = S[n].k.length, cnt = Math.max(list.length, sh.getLastRow()-1);
+  if (cnt < 1) return;
+  const vals = list.map(o=>toRow_(n,o)); while (vals.length < cnt) vals.push(new Array(w).fill(''));
+  textFmt_(n,sh,2,cnt); sh.getRange(2,1,cnt,w).setValues(vals);
 }
 const strip_ = o => { const x = Object.assign({}, o); delete x._r; return x; };
-function lock_(fn){ const l=LockService.getScriptLock(); l.waitLock(30000); try { return fn(); } finally { l.releaseLock(); } }
+function lock_(fn){ const l=LockService.getScriptLock(); try { l.waitLock(30000); } catch(e) { err_('มีคนกำลังบันทึกข้อมูลอยู่ — รอสักครู่แล้วลองใหม่'); }
+  try { const r = fn(); SpreadsheetApp.flush(); return r; } finally { l.releaseLock(); } }   // flush ก่อนปลดล็อก: คนถัดไปอ่านได้ข้อมูลที่เขียนเสร็จแล้ว
 function nowTxt_(){ return Utilities.formatDate(new Date(),TZ,'yyyy-MM-dd HH:mm:ss'); }
 function audit_(email,action,detail){ try { append_('AuditLog',[{ts:nowTxt_(),email:email||'',action:action,detail:String(detail||'').slice(0,4000)}]); } catch(e){} }
 function sha_(s){ return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8).map(b=>('0'+(b&255).toString(16)).slice(-2)).join(''); }
 function cfg_(){ const p=PropertiesService.getScriptProperties();
   return {DEVICE_DAYS:+p.getProperty('DEVICE_DAYS')||30, PIN_HOURS:+p.getProperty('PIN_HOURS')||4, PIN_MAX:+p.getProperty('PIN_MAX')||5}; }
+function hcode_(){ return str_(PropertiesService.getScriptProperties().getProperty('HCODE')) || HCODE; }
 function str_(v){ return String(v==null?'':v).trim(); }
 function num_(v){ const n=Number(String(v==null?'':v).replace(/,/g,'')); return isFinite(n)?Math.round(n*100)/100:0; }
 function txt_(v,n){ return str_(v).replace(/[\u0000-\u001f]/g,' ').slice(0,n||200); }
@@ -238,7 +243,7 @@ function files_(){ return rows_('Files').map(r=>{ const x=strip_(r); x.ts=str_(r
 function boot_(u, fy){
   const C = cfg_(), admin = u.role === 'admin';
   const out = {me:{email:u.email,name:u.name,role:u.role}, version:VERSION, parser:FT.PARSER,
-    settings:{DEVICE_DAYS:C.DEVICE_DAYS, PIN_HOURS:C.PIN_HOURS, PIN_MAX:C.PIN_MAX, FOLDER_ID:PropertiesService.getScriptProperties().getProperty('FOLDER_ID')||''},
+    settings:{DEVICE_DAYS:C.DEVICE_DAYS, PIN_HOURS:C.PIN_HOURS, PIN_MAX:C.PIN_MAX, FOLDER_ID:PropertiesService.getScriptProperties().getProperty('FOLDER_ID')||'', HCODE:hcode_()},
     cashLinked: admin ? !!PropertiesService.getScriptProperties().getProperty('CASH_SHEET_ID') : false,
     funds: funds_(), units: rows_('Units').sort((a,b)=>num_(a.ord)-num_(b.ord)).map(x=>str_(x.name)),
     files: files_().slice(0, 400), drive: driveInfo_(), maps: maps_()};
@@ -319,6 +324,8 @@ function cleanSmt_(p){
     issues:(Array.isArray(p.issues)?p.issues:[]).slice(0,30).map(x=>({lv:txt_(x&&x.lv,4),t:txt_(x&&x.t,300)}))};
   if (!Array.isArray(p.items) || !p.items.length) err_('ไฟล์ SMT ไม่มีรายการโอนเงิน');
   if (p.items.length > 20000) err_('ไฟล์ใหญ่เกินไป');
+  if (!/^\d{5}$/.test(o.round)) err_('ไฟล์ SMT ไม่มีรหัสหน่วยบริการในหัวรายงาน — ใช้ไฟล์จากปุ่ม Export Excel ของหน้า SMT โดยไม่ลบแถวหัวรายงาน');
+  if (o.round !== hcode_()) err_('ไฟล์ SMT นี้เป็นของหน่วยบริการ '+o.round+' ไม่ใช่ '+hcode_()+' — ไม่ได้นำเข้า ข้อมูลเดิมยังอยู่ครบ');
   o.items = p.items.map(x=>{ const it = {date:isDate_(x.date)?str_(x.date):'', batch:txt_(x.batch,20), seq:txt_(x.seq,10), doc:txt_(x.doc,80), acct:txt_(x.acct,30), fund:txt_(x.fund,120), sub:txt_(x.sub,160)};
     it.key = FT.smtKey(it.doc); ['amt','hold','deduct','guar','tax','net','wait','bank'].forEach(k=>it[k]=num_(x[k])); return it; }).filter(x=>x.date);
   if (!o.items.length) err_('ไฟล์ SMT ไม่มีวันที่โอน');
@@ -332,6 +339,28 @@ function ensureFund_(code, name, right){
   if (f) { if (!str_(f.name) && name) { f.name = name; write_('Funds',f); } return; }
   append_('Funds',[{code:code, name:name||code, group:GROUPS[right]||(right?right:''), unit:'', basis:'auto', active:true, note:'เพิ่มอัตโนมัติจากไฟล์'}]);
 }
+/** ลายมือแถว SMT ไว้เทียบว่าแถวเดิมยังอยู่ในไฟล์ใหม่ไหม (ไม่ใช้ลำดับ เพราะเปลี่ยนตามช่วงวันที่ที่ส่งออก) */
+function smtSig_(r){ return [str_(r.date),str_(r.batch),str_(r.doc),str_(r.fund),str_(r.sub)].concat(['amt','hold','deduct','net','wait'].map(k=>num_(r[k]).toFixed(2))).join('|'); }
+/** ก่อนแทนที่: ถ้ามีข้อมูลเดิมที่จะหาย คืนรายละเอียดไว้ถามผู้ใช้ · ไม่มีอะไรหาย (นำเข้าช่วงเดิมซ้ำ/ข้อมูลเพิ่ม) คืน null */
+function lossOf_(p){
+  if (p.kind==='SMT') {
+    const have = {}; p.items.forEach(x=>{ const k=smtSig_(x); have[k]=(have[k]||0)+1; });
+    const old = rows_('Smt').filter(r=>{ const d=str_(r.date); return d>=p.from && d<=p.to; });
+    const lost = old.filter(r=>{ const k=smtSig_(r); if (have[k]>0) { have[k]--; return false; } return true; });
+    if (!lost.length) return null;
+    const nf = {}; p.items.forEach(x=>nf[x.fund]=1); const gone = {}; old.forEach(r=>{ if (!nf[str_(r.fund)]) gone[str_(r.fund)]=1; });
+    return {kind:'SMT', from:p.from, to:p.to, oldN:old.length, oldSum:r2_(old.reduce((a,r)=>a+num_(r.net),0)), newN:p.items.length, newSum:r2_(p.items.reduce((a,x)=>a+x.net,0)),
+      lostN:lost.length, lostSum:r2_(lost.reduce((a,r)=>a+num_(r.net),0)), goneFunds:Object.keys(gone).slice(0,20)};
+  }
+  if (p.kind==='STM') {
+    const old = rows_('StmRep').filter(r=>str_(r.docNo)===p.docNo), oldIt = rows_('StmItems').filter(r=>str_(r.docNo)===p.docNo).length; if (!old.length) return null;
+    const a = r2_(old.reduce((t,r)=>t+num_(r.recv),0)), b = r2_(p.reps.reduce((t,x)=>t+x.recv,0));
+    if (Math.abs(a-b) < 0.01 && p.reps.length >= old.length && p.items.length >= oldIt) return null;
+    return {kind:'STM', docNo:p.docNo, oldN:oldIt||old.length, oldSum:a, newN:p.items.length||p.reps.length, newSum:b, lostN:Math.max(0, oldIt ? oldIt-p.items.length : old.length-p.reps.length), lostSum:r2_(a-b), goneFunds:[]};
+  }
+  return null;   // REP แทนที่ราย Trans ID จึงไม่มีรายการอื่นหาย
+}
+function lossTxt_(L){ return 'ข้อมูลเดิมจะหาย '+L.lostN+' รายการ ('+(L.kind==='SMT' ? 'โอนวันที่ '+L.from+' ถึง '+L.to : L.docNo)+' เดิม '+L.oldN+' รายการ '+L.oldSum+' บาท → ใหม่ '+L.newN+' รายการ '+L.newSum+' บาท)'; }
 /** บันทึกผลอ่านไฟล์ 1 ไฟล์ — REP: แทนที่ราย Trans ID+ลำดับ+รายการ · STM: แทนที่ทั้งเลขที่เอกสารเดิม */
 function importCore_(by, source, p){
   const id = newId_('F'), ts = nowTxt_();
@@ -339,8 +368,7 @@ function importCore_(by, source, p){
   if (p.kind==='SMT') {   // แทนที่ข้อมูลโอนเงินเดิมในช่วงวันที่ของไฟล์นี้ทั้งหมด (ดาวน์โหลดซ้ำช่วงเดิมได้ ไม่ซ้ำซ้อน)
     const inRange = r => { const d = str_(r.date); return d >= p.from && d <= p.to; };
     const old = rows_('Smt'), keep = old.filter(r=>!inRange(r)).map(strip_);
-    if (keep.length !== old.length) rewrite_('Smt', keep);
-    append_('Smt', p.items.map(x=>Object.assign({fileId:id}, x)));
+    rewrite_('Smt', keep.concat(p.items.map(x=>Object.assign({fileId:id}, x))));
     sum = {n:p.items.length, replaced:old.length-keep.length, claim:0, paid:0, notpaid:0};
     p.items.forEach(x=>{ sum.claim+=x.amt; sum.paid+=x.net; sum.notpaid+=x.hold+x.deduct; });
     append_('Files',[{id:id, ts:ts, kind:'SMT', file:p.file, fund:'SMT', period:p.from+' ถึง '+p.to, docNo:'', round:p.round, by:by, source:source,
@@ -360,10 +388,9 @@ function importCore_(by, source, p){
     const sameDoc = r => str_(r.docNo)===p.docNo;
     const oldRep = rows_('StmRep'), oldIt = rows_('StmItems');
     const replaced = oldRep.filter(sameDoc).length;
-    if (replaced) { rewrite_('StmRep', oldRep.filter(r=>!sameDoc(r)).map(strip_)); rewrite_('StmItems', oldIt.filter(r=>!sameDoc(r)).map(strip_)); }
     const base = {fileId:id, docNo:p.docNo, period:p.period, fund:p.fund};
-    append_('StmRep', p.reps.map(x=>Object.assign({}, base, {right:p.right, opip:p.opip}, x)));
-    append_('StmItems', p.items.map(x=>Object.assign({}, base, x)));
+    rewrite_('StmItems', oldIt.filter(r=>!sameDoc(r)).map(strip_).concat(p.items.map(x=>Object.assign({}, base, x))));
+    rewrite_('StmRep', oldRep.filter(r=>!sameDoc(r)).map(strip_).concat(p.reps.map(x=>Object.assign({}, base, {right:p.right, opip:p.opip}, x))));
     sum = {n:p.items.length||p.reps.length, replaced:replaced, claim:0, paid:0, notpaid:0};
     p.reps.forEach(x=>{ sum.claim+=x.claim; sum.paid+=x.recv; });
     ensureFund_(p.fund, p.fundName, p.right);
@@ -375,10 +402,15 @@ function importCore_(by, source, p){
 }
 function r2_(v){ return Math.round(v*100)/100; }
 /** อัปโหลดผ่านหน้าเว็บ: หน้าเว็บอ่านไฟล์ด้วย parse.js แล้วส่งผลที่อ่านแล้ว (ไม่มีข้อมูลระบุตัวผู้ป่วย) มาเก็บ */
-function importFile(token, parsed, fy){
+function importFile(token, parsed, fy, confirmed){
   const u = auth_(token,['admin','insurance']);
   const p = clean_(parsed);
-  return lock_(()=>({ok:true, result:importCore_(u.email,'หน้าเว็บ',p), data:boot_(u,fy)}));
+  return lock_(()=>{
+    const L = lossOf_(p);
+    if (L && confirmed !== true) return {ok:true, needConfirm:L};   // ยังไม่เขียนอะไร รอผู้ใช้ยืนยันที่หน้าเว็บ
+    if (L) audit_(u.email,'ยืนยันแทนที่ข้อมูลเดิม', p.file+' · '+lossTxt_(L));
+    return {ok:true, result:importCore_(u.email,'หน้าเว็บ',p), data:boot_(u,fy)};
+  });
 }
 /* ---------- การจับคู่คอลัมน์ของไฟล์รูปแบบอื่น (ใช้ทั้งหน้าเว็บและไฟล์ใน Drive) ---------- */
 function maps_(){ try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('MAPS')||'{}'); } catch(e){ return {}; } }
@@ -507,7 +539,9 @@ function manualIn_(m){
 }
 function addManual(token, m, fy){
   const u = auth_(token,['admin','insurance']); const o = manualIn_(m);
-  return lock_(()=>{ o.id = newId_('M'); o.by = u.email; o.ts = nowTxt_(); append_('Manual',[o]); audit_(u.email,'บันทึกรายรับเอง',JSON.stringify(o)); return {ok:true, data:boot_(u,fy)}; });
+  const cid = /^[a-z0-9]{8,40}$/.test(str_(m&&m.cid)) ? 'M'+str_(m.cid) : '';   // รหัสของแบบฟอร์ม: ส่งซ้ำ (กดสองครั้ง/เน็ตหลุดแล้วกดใหม่) ไม่บันทึกซ้ำ
+  return lock_(()=>{ if (cid && find_('Manual','id',cid)) return {ok:true, duplicate:true, data:boot_(u,fy)};
+    o.id = cid || newId_('M'); o.by = u.email; o.ts = nowTxt_(); append_('Manual',[o]); audit_(u.email,'บันทึกรายรับเอง',JSON.stringify(o)); return {ok:true, data:boot_(u,fy)}; });
 }
 function updateManual(token, id, m, fy){
   const u = auth_(token,['admin']); const o = manualIn_(m);
@@ -656,7 +690,9 @@ function processDrive_(by){
       if (!p.kind || (p.kind==='REP' && !p.items.length)) { const m = FT.mapFind(wb, maps_()); if (m) p = FT.parseMapped(wb, name, m); }
       if (!p.kind) { rep.errors.push({file:name, error:((p.issues[0]||{}).t||'ไม่รู้จักรูปแบบไฟล์')+' — อัปโหลดไฟล์นี้ที่หน้าเว็บแล้วเลือกคอลัมน์ 1 ครั้ง ไฟล์รูปแบบเดียวกันใน Drive จะอ่านได้เอง'}); return; }
       const bad = (p.issues||[]).filter(x=>x.lv==='er'); if (bad.length) { rep.errors.push({file:name, error:bad.map(x=>x.t).join(' · ')}); return; }
-      const r = importCore_(by, 'Google Drive', clean_(p));
+      const cp = clean_(p), L = lossOf_(cp);
+      if (L) { rep.errors.push({file:name, error:'ยังไม่นำเข้า — '+lossTxt_(L)+' ถ้าต้องการแทนที่ ให้อัปโหลดไฟล์นี้ที่หน้าเว็บแล้วกดยืนยัน'}); return; }
+      const r = importCore_(by, 'Google Drive', cp);
       rep.processed.push({file:name, kind:r.kind, fund:r.fund, n:r.n, replaced:r.replaced, paid:r.paid});
       if (done) { f.moveTo(done); f.setName(Utilities.formatDate(new Date(),TZ,'yyyyMMdd-HHmm')+'_'+name); }
     } catch(e) { rep.errors.push({file:name, error:String(e && e.message || e)}); }

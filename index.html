@@ -101,6 +101,7 @@ ul.ins,ol.ins{margin:0 0 10px;padding-left:1.2em;line-height:1.75}ul.ins li,ol.i
 .mini{font-size:12.5px;color:var(--mut)}
 .prog{height:8px;border-radius:4px;background:#edf1f8;overflow:hidden;margin-top:4px}.prog i{display:block;height:100%;background:var(--b)}
 td input,td select{padding:5px 6px;font-size:14px}
+.saving .btn,.saving .cat{opacity:.55;pointer-events:none}
 </style>
 </head>
 <body>
@@ -121,7 +122,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.6.1';
+const VERSION='v1.6.2';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait',SMF='yoy';
@@ -162,7 +163,16 @@ function callServer(fn,args){
     .then(t=>{let j;try{j=JSON.parse(t)}catch(e){throw new Error('ระบบตอบกลับไม่ถูกต้อง — ตรวจสอบ API_URL และการ Deploy (Who has access: Anyone)')}
       if(!j.ok)throw new Error(j.error||'เกิดข้อผิดพลาด');return j.result});
 }
+const INF={},READS=['loadAll','getAudit','getCash','whoami'];let SAVING=0;
+function saving(d){SAVING=Math.max(0,SAVING+d);document.body.classList.toggle('saving',SAVING>0)}
+/** เรียกเซิร์ฟเวอร์ · คำสั่งเดิมที่ยังไม่เสร็จ (กดปุ่มซ้ำ) ไม่ส่งซ้ำ ใช้ผลของครั้งแรก · ระหว่างบันทึกปุ่มกดไม่ได้ */
 function api(fn,args){
+  const k=fn+JSON.stringify(args);if(INF[k])return INF[k];
+  const w=!READS.includes(fn);if(w)saving(1);
+  const end=()=>{delete INF[k];if(w)saving(-1)};
+  const pr=INF[k]=apiSend(fn,args);pr.then(end,end);return pr;
+}
+function apiSend(fn,args){
   busy(true);
   return callServer(fn,args).then(r=>{busy(false);if(r&&r.data)setData(r.data);return r},e=>{busy(false);const m=em(e);
     if(m.indexOf('AUTH_OTP')===0){setToken('');W={state:'none'};D=null;render();authEmail(m.split(':')[1]);throw new Error('ต้องยืนยันตัวตนใหม่')}
@@ -220,17 +230,52 @@ function setFy(v){FY=+v;loadData()}
 function logout(){api('logout',[TOKEN]).finally(()=>{W.state='pin';D=null;X=null;render();toast('ออกจากระบบแล้ว (เครื่องยังจำไว้ — ครั้งหน้าใส่แค่ PIN)')})}
 setInterval(()=>{if(W&&W.state==='ok'&&W.sessionUntil&&Date.now()>W.sessionUntil){W.state='pin';D=null;X=null;render();authPin()}},60000);
 
+/* ===================== จับคู่เงินโอนจริง (SMT) ===================== */
+const eq=(a,b)=>Math.abs(a-b)<0.01;
+let SMTC={d:null,rows:null,rep:null};
+function smtAll(){if(SMTC.d!==D)SMTC={d:D,rows:smtHoldMatch(smtWaitMatch(smtRows())),rep:null};return SMTC.rows}
+/** จับคู่ยอดชะลอกับการโอนจริงภายหลัง (งวด กองทุน กองทุนย่อย และยอดตรงกัน โอนวันเดียวกันหรือหลังวันที่ชะลอ ใช้แต่ละรายการโอนครั้งเดียว) · ใส่ x.holdDone = วันที่โอน */
+function smtHoldMatch(all){
+  const used=new Set(),pay=all.filter(x=>!x.hold&&x.amt>0).sort((a,b)=>a.date.localeCompare(b.date));
+  all.filter(x=>x.hold>0).sort((a,b)=>a.date.localeCompare(b.date)).forEach(h=>{
+    const d=pay.find(d=>!used.has(d)&&d.key===h.key&&d.fund===h.fund&&d.sub===h.sub&&d.date>=h.date&&eq(d.amt,h.hold));
+    if(d){used.add(d);h.holdDone=d.date;d.fromHold=h.date}});
+  return all;
+}
+/** REP No. โครงการ เช่น DNAP69100100126 = ออก REP 1 ต.ค. 69 → {prj, date, fy, mo} */
+function repInfo(rep){const m=String(rep||'').toUpperCase().match(/^D([A-Z]{2,5})(\d{2})(\d{2})(\d{2})\d{3,}$/);if(!m||+m[3]<1||+m[3]>12)return null;
+  const y=2500+(+m[2]),mo=+m[3];return {prj:m[1],mo,fy:mo>=10?y+1:y,date:(y-543)+'-'+m[3]+'-'+m[4]}}
+/** จับคู่ REP โครงการกับเงินโอน SMT: เลขคนละชุด จึงเทียบ โครงการ + ปีงบ + เดือนของ REP + ยอดทั้ง REP
+ *  SMT เช่น DNAP7001100001 = NAP ปีงบ 70 ครั้งที่ 01 เดือน 10 · คืน {REP No.: {key, date, st:'ok'|'hold', amb}} หรือ {near:[...]} ถ้ายอดตรงแต่เดือนไม่ตรง (ไม่นับว่าโอนแล้ว) */
+function repSmt(){
+  const all=smtAll();if(SMTC.rep)return SMTC.rep;
+  const K={};all.forEach(x=>{const m=x.key.match(/^D([A-Z]{2,5})(\d{2})(\d{2})(\d{2})\d{4}$/);if(!m)return;
+    const o=K[x.key]=K[x.key]||{key:x.key,prj:m[1],fy:2500+(+m[2]),mo:+m[4],amt:0,held:0,date:''};
+    if(!x.holdDone){o.amt+=x.amt;o.held+=x.hold}if(x.date>o.date)o.date=x.date});
+  const R={},gR={},gS={},add=(g,k,v)=>(g[k]=g[k]||[]).push(v),gk=(o,v)=>[o.prj,o.fy,o.mo,r2(v).toFixed(2)].join('|');
+  const S=Object.values(K);S.forEach(o=>{if(o.amt>0)add(gS,gk(o,o.amt),o)});
+  const reps=(D.repSum||[]).map(r=>({rep:r.rep,paid:r.paid,i:repInfo(r.rep)})).filter(r=>r.i&&r.paid>0);
+  reps.forEach(r=>add(gR,gk(r.i,r.paid),r));
+  const used=new Set();
+  Object.keys(gR).forEach(k=>{const a=gR[k].sort((x,y)=>x.rep.localeCompare(y.rep)),b=(gS[k]||[]).sort((x,y)=>x.key.localeCompare(y.key));
+    a.forEach(r=>{const o=b.find(z=>!used.has(z.key)&&z.date>=r.i.date);if(!o)return;used.add(o.key);
+      R[r.rep]={key:o.key,date:o.date,st:o.held>0.01?'hold':'ok',amb:a.length!==b.length}})});
+  reps.forEach(r=>{if(!R[r.rep]){const n=S.filter(o=>!used.has(o.key)&&o.prj===r.i.prj&&eq(o.amt,r.paid)&&o.date>=r.i.date).map(o=>o.key);if(n.length)R[r.rep]={near:n.slice(0,3)}}});
+  return SMTC.rep=R;
+}
+const smtPaid=rep=>{const a=repSmt()[String(rep||'').toUpperCase()];return a&&a.st==='ok'?a:null};
+
 /* ===================== คำนวณ ===================== */
 function fyMonths(fy){const y=fy-544,a=[];for(let i=0;i<12;i++){const m=(9+i)%12+1,yy=m>=10?y:y+1;a.push(yy+'-'+String(m).padStart(2,'0'))}return a}
 function compute(){
   const cols=D.claims.cols,ix={};cols.forEach((c,i)=>ix[c]=i);
   const rows=D.claims.rows.map(r=>{const o={};cols.forEach((c,i)=>o[c]=r[i]);o.month=(o.svc||'').slice(0,7);return o});
-  const F={},blank=code=>({code,claim:0,paid:0,notpaid:0,recall:0,cases:new Set(),repNoStm:0,stmMatched:0,stm:0,stmCases:0,manual:0,manualClaim:0,target:0});
+  const F={},blank=code=>({code,claim:0,paid:0,notpaid:0,recall:0,cases:new Set(),repNoStm:0,repSmt:0,stmMatched:0,stm:0,stmCases:0,manual:0,manualClaim:0,target:0});
   const get=c=>F[c]||(F[c]=blank(c));
-  const months=fyMonths(FY),MON={};months.forEach(m=>MON[m]={stm:0,rep:0,manual:0,claim:0,notpaid:0});
+  const months=fyMonths(FY),MON={};months.forEach(m=>MON[m]={stm:0,rep:0,smt:0,manual:0,claim:0,notpaid:0});
   const seenT={};
   rows.forEach(r=>{const f=get(r.fund);f.claim+=r.claim;f.paid+=r.paid;f.notpaid+=r.notpaid;f.recall+=r.recall;f.cases.add(r.tran);
-    if(r.stmPaid==null){f.repNoStm+=r.paid-r.recall;if(MON[r.month])MON[r.month].rep+=r.paid-r.recall}
+    if(r.stmPaid==null){r.smt=smtPaid(r.rep);f[r.smt?'repSmt':'repNoStm']+=r.paid-r.recall;if(MON[r.month])MON[r.month][r.smt?'smt':'rep']+=r.paid-r.recall}
     else if(!seenT[r.tran]){seenT[r.tran]=1;f.stmMatched+=r.stmPaid}
     if(MON[r.month]){MON[r.month].claim+=r.claim;MON[r.month].notpaid+=r.notpaid}});
   D.stmRep.forEach(s=>{const f=get(s.fund);f.stm+=s.recv;f.stmCases+=s.cases;if(MON[s.period])MON[s.period].stm+=s.recv});
@@ -239,10 +284,10 @@ function compute(){
   D.funds.forEach(f=>get(f.code));
   Object.values(F).forEach(f=>{const meta=D.funds.find(x=>x.code===f.code)||{};f.name=meta.name||f.code;f.unit=meta.unit||'';f.group=meta.group||'';f.basis=meta.basis||'auto';f.active=meta.active!==false;
     f.n=f.cases.size;
-    f.actual=f.basis==='STM'?f.stm+f.manual:f.basis==='REP'?f.paid-f.recall+f.manual:f.basis==='บันทึกเอง'?f.manual:f.stm+f.repNoStm+f.manual;
-    ['claim','paid','notpaid','recall','repNoStm','stmMatched','stm','manual','actual'].forEach(k=>f[k]=r2(f[k]))});
+    f.actual=f.basis==='STM'?f.stm+f.manual:f.basis==='REP'?f.paid-f.recall+f.manual:f.basis==='บันทึกเอง'?f.manual:f.stm+f.repSmt+f.repNoStm+f.manual;
+    ['claim','paid','notpaid','recall','repNoStm','repSmt','stmMatched','stm','manual','actual'].forEach(k=>f[k]=r2(f[k]))});
   const list=Object.values(F).filter(f=>f.active||f.claim||f.stm||f.manual).sort((a,b)=>b.actual-a.actual||a.code.localeCompare(b.code));
-  const T=list.reduce((t,f)=>{['claim','paid','notpaid','recall','repNoStm','stm','manual','actual','target'].forEach(k=>t[k]+=f[k]);t.n+=f.n;return t},{claim:0,paid:0,notpaid:0,recall:0,repNoStm:0,stm:0,manual:0,actual:0,target:0,n:0});
+  const T=list.reduce((t,f)=>{['claim','paid','notpaid','recall','repNoStm','repSmt','stm','manual','actual','target'].forEach(k=>t[k]+=f[k]);t.n+=f.n;return t},{claim:0,paid:0,notpaid:0,recall:0,repNoStm:0,repSmt:0,stm:0,manual:0,actual:0,target:0,n:0});
   const lastM=[...rows.map(r=>r.month),...D.stmRep.map(s=>s.period),...D.manual.map(m=>m.month)].filter(m=>MON[m]).sort().pop()||'';
   return {rows,F:list,T,MON,months,lastM};
 }
@@ -294,15 +339,16 @@ function pDash(){
   const T=X.T,pm=X.months.indexOf(X.lastM)+1,expTarget=T.target*pm/12;
   let h='<div class="take">ปีงบ '+FY+' ข้อมูลถึง <b>'+(X.lastM?mTh(X.lastM):'—')+'</b> · ผลงานรายได้ <b>'+b0(T.actual)+' บาท</b>'+
     (T.target?' = <b>'+pc(T.actual,T.target)+'</b> ของเป้าทั้งปี ('+mb(T.target)+' ล้าน) · ควรได้ถึงเดือนนี้ '+pc(expTarget,T.target):' · ยังไม่ได้ตั้งเป้า'+(isAdmin()?' (หน้า “กองทุน หน่วยงาน เป้า”)':''))+
-    '<br>ไม่ชดเชย <b>'+b0(T.notpaid)+'</b> บาท ('+pc(T.notpaid,T.claim)+' ของที่เรียกเก็บ) · รอโอน (ชดเชยตาม REP แต่ยังไม่เห็นใน STM) <b>'+b0(T.repNoStm)+'</b> บาท</div>';
+    '<br>ไม่ชดเชย <b>'+b0(T.notpaid)+'</b> บาท ('+pc(T.notpaid,T.claim)+' ของที่เรียกเก็บ) · รอโอน (ชดเชยตาม REP แต่ยังไม่เห็นใน STM หรือ SMT) <b>'+b0(T.repNoStm)+'</b> บาท</div>';
   const stmAp=r2(D.stmRep.filter(s=>/อุทธรณ์/.test(s.type)).reduce((a,s)=>a+s.recv,0));
   h+='<div class="kpis">'+kpi('ผลงานรายได้ (เทียบเป้า)',mb(T.actual)+'<small>ล้าน</small>',T.target?pc(T.actual,T.target)+' ของเป้า':'','hl')+
     kpi('รับเงินจริงตาม STM',mb(T.stm)+'<small>ล้าน</small>',D.stmRep.length+' REP ใน STM'+(stmAp?' · รวมอุทธรณ์ '+b0(stmAp)+' บาท':''))+
     kpi('เรียกเก็บ (REP)',mb(T.claim)+'<small>ล้าน</small>',b0(T.n)+' ราย (Trans ID)')+
     kpi('ไม่ชดเชย',b0(T.notpaid)+'<small>บาท</small>',pc(T.notpaid,T.claim)+' ของที่เรียกเก็บ','')+
-    kpi('รอโอน',b0(T.repNoStm)+'<small>บาท</small>','ชดเชยตาม REP ยังไม่อยู่ใน STM')+
+    kpi('โอนแล้วตาม SMT',b0(T.repSmt)+'<small>บาท</small>','REP โครงการที่ไม่มีไฟล์ STM')+
+    kpi('รอโอน',b0(T.repNoStm)+'<small>บาท</small>','ชดเชยตาม REP ยังไม่อยู่ใน STM หรือ SMT')+
     kpi('บันทึกเอง',b0(T.manual)+'<small>บาท</small>',D.manual.length+' รายการ')+'</div>';
-  h+='<div class="card"><h3>รายได้รายเดือน เทียบเป้า</h3><p class="sub">แท่ง = รับตาม STM + รอโอน + บันทึกเอง (นับตามเดือนบริการ/งวด STM) · เส้น = สะสมเทียบเป้าสะสม</p><div class="chart"><canvas id="c1"></canvas></div></div>';
+  h+='<div class="card"><h3>รายได้รายเดือน เทียบเป้า</h3><p class="sub">แท่ง = รับตาม STM + โอนแล้วตาม SMT + รอโอน + บันทึกเอง (นับตามเดือนบริการ/งวด STM) · เส้น = สะสมเทียบเป้าสะสม</p><div class="chart"><canvas id="c1"></canvas></div></div>';
   const top=X.F.filter(f=>f.actual||f.target).slice(0,12);
   h+='<div class="grid2"><div class="card"><h3>กองทุนหลัก</h3><div class="bars">'+top.map(f=>{const p=f.target?Math.min(100,f.actual/f.target*100):0;
     return '<div class="it"><div class="lb"><span>'+esc(fundName(f.code))+'</span><b>'+b0(f.actual)+'</b></div><div class="tr"><i style="width:'+(f.target?p:100)+'%;background:'+(f.target?(p>=pm/12*100?'var(--g)':'var(--wn)'):'#94a3b8')+'"></i></div><div class="ft">'+(f.target?pc(f.actual,f.target)+' ของเป้า '+b0(f.target):'ยังไม่ตั้งเป้า')+'</div></div>'}).join('')+'</div></div>';
@@ -310,9 +356,10 @@ function pDash(){
   const cl=Object.entries(codes).sort((a,b)=>b[1].v-a[1].v).slice(0,8);
   h+='<div class="card"><h3>สาเหตุไม่ชดเชยสูงสุด</h3>'+(cl.length?'<table><thead><tr><th>รหัส</th><th>สาเหตุ</th><th class="n">รายการ</th><th class="n">บาท</th></tr></thead><tbody>'+cl.map(([k,o])=>'<tr><td><span class="pill p">'+esc(k)+'</span></td><td class="mini">'+esc(o.reason)+'</td><td class="n">'+b0(o.n)+'</td><td class="n">'+b0(o.v)+'</td></tr>').join('')+'</tbody></table><button class="btn s" style="margin-top:10px" onclick="go(\'notpaid\')">ดูทั้งหมด</button>':'<p class="hint">ไม่มีรายการไม่ชดเชย</p>')+'</div></div>';
   $('page').innerHTML=h;
-  const L=X.months.map(m=>mTh(m)),M=X.months.map(m=>X.MON[m]);let a=0,cum=X.months.map((m,i)=>{a+=M[i].stm+M[i].rep+M[i].manual;return i<pm?r2(a):null});
+  const L=X.months.map(m=>mTh(m)),M=X.months.map(m=>X.MON[m]);let a=0,cum=X.months.map((m,i)=>{a+=M[i].stm+M[i].smt+M[i].rep+M[i].manual;return i<pm?r2(a):null});
   CH.c1=new Chart($('c1'),{data:{labels:L,datasets:[
     {type:'bar',label:'STM',data:M.map(x=>r2(x.stm)),backgroundColor:'#2563eb',stack:'s',yAxisID:'y'},
+    {type:'bar',label:'โอนแล้วตาม SMT',data:M.map(x=>r2(x.smt)),backgroundColor:'#0891b2',stack:'s',yAxisID:'y'},
     {type:'bar',label:'รอโอน (REP)',data:M.map(x=>r2(x.rep)),backgroundColor:'#93c5fd',stack:'s',yAxisID:'y'},
     {type:'bar',label:'บันทึกเอง',data:M.map(x=>r2(x.manual)),backgroundColor:'#a7f3d0',stack:'s',yAxisID:'y'},
     {type:'line',label:'สะสม',data:cum,borderColor:'#15803d',yAxisID:'y2',tension:.2},
@@ -321,17 +368,17 @@ function pDash(){
 }
 
 /* ===================== หน้า: รายกองทุน / รายหน่วยงาน ===================== */
-function fundRows(list){return list.map(f=>'<tr><td><b>'+esc(f.code)+'</b><div class="mini">'+esc(f.name!==f.code?f.name:'')+(f.unit?' · '+esc(f.unit):'')+'</div></td><td class="n">'+b0(f.n)+'</td><td class="n">'+b0(f.claim)+'</td><td class="n">'+b0(f.paid)+'</td><td class="n'+(f.notpaid?' neg':'')+'">'+b0(f.notpaid)+'</td><td class="n">'+b0(f.stm)+'</td><td class="n">'+b0(f.repNoStm)+'</td><td class="n">'+b0(f.manual)+'</td><td class="n"><b>'+b0(f.actual)+'</b><div class="mini">'+(f.basis!=='auto'?'นับจาก '+esc(f.basis):'')+'</div></td><td class="n">'+(f.target?b0(f.target)+'<div class="prog"><i style="width:'+Math.min(100,f.actual/f.target*100)+'%"></i></div><span class="mini">'+pc(f.actual,f.target)+'</span>':'—')+'</td></tr>').join('')}
-const FHEAD='<tr><th>กองทุน</th><th class="n">ราย</th><th class="n">เรียกเก็บ</th><th class="n">ชดเชย (REP)</th><th class="n">ไม่ชดเชย</th><th class="n">STM รับจริง</th><th class="n">รอโอน</th><th class="n">บันทึกเอง</th><th class="n">ผลงานรายได้</th><th class="n">เป้า</th></tr>';
+function fundRows(list){return list.map(f=>'<tr><td><b>'+esc(f.code)+'</b><div class="mini">'+esc(f.name!==f.code?f.name:'')+(f.unit?' · '+esc(f.unit):'')+'</div></td><td class="n">'+b0(f.n)+'</td><td class="n">'+b0(f.claim)+'</td><td class="n">'+b0(f.paid)+'</td><td class="n'+(f.notpaid?' neg':'')+'">'+b0(f.notpaid)+'</td><td class="n">'+b0(f.stm)+'</td><td class="n">'+b0(f.repSmt)+'</td><td class="n">'+b0(f.repNoStm)+'</td><td class="n">'+b0(f.manual)+'</td><td class="n"><b>'+b0(f.actual)+'</b><div class="mini">'+(f.basis!=='auto'?'นับจาก '+esc(f.basis):'')+'</div></td><td class="n">'+(f.target?b0(f.target)+'<div class="prog"><i style="width:'+Math.min(100,f.actual/f.target*100)+'%"></i></div><span class="mini">'+pc(f.actual,f.target)+'</span>':'—')+'</td></tr>').join('')}
+const FHEAD='<tr><th>กองทุน</th><th class="n">ราย</th><th class="n">เรียกเก็บ</th><th class="n">ชดเชย (REP)</th><th class="n">ไม่ชดเชย</th><th class="n">STM รับจริง</th><th class="n">โอนแล้ว (SMT)</th><th class="n">รอโอน</th><th class="n">บันทึกเอง</th><th class="n">ผลงานรายได้</th><th class="n">เป้า</th></tr>';
 function pFunds(){
   const T=X.T;
-  $('page').innerHTML='<div class="card"><h3>รายกองทุน ปีงบ '+FY+'</h3><p class="sub">ผลงานรายได้ = STM รับจริง + รอโอน + บันทึกเอง (ไม่นับซ้ำรายการที่อยู่ใน STM แล้ว) · เปลี่ยนวิธีนับรายกองทุนได้ที่หน้า “กองทุน หน่วยงาน เป้า”</p>'+
+  $('page').innerHTML='<div class="card"><h3>รายกองทุน ปีงบ '+FY+'</h3><p class="sub">ผลงานรายได้ = STM รับจริง + โอนแล้วตาม SMT + รอโอน + บันทึกเอง (ไม่นับซ้ำรายการที่อยู่ใน STM แล้ว) · เปลี่ยนวิธีนับรายกองทุนได้ที่หน้า “กองทุน หน่วยงาน เป้า”</p>'+
     '<div class="tools"><button class="btn s" onclick="expFunds()">ดาวน์โหลด CSV</button></div><div class="scroll h"><table><thead>'+FHEAD+'</thead><tbody>'+fundRows(X.F)+
-    '<tr class="grp"><td>รวม</td><td class="n">'+b0(T.n)+'</td><td class="n">'+b0(T.claim)+'</td><td class="n">'+b0(T.paid)+'</td><td class="n">'+b0(T.notpaid)+'</td><td class="n">'+b0(T.stm)+'</td><td class="n">'+b0(T.repNoStm)+'</td><td class="n">'+b0(T.manual)+'</td><td class="n">'+b0(T.actual)+'</td><td class="n">'+(T.target?b0(T.target)+'<br>'+pc(T.actual,T.target):'—')+'</td></tr></tbody></table></div></div>'+
+    '<tr class="grp"><td>รวม</td><td class="n">'+b0(T.n)+'</td><td class="n">'+b0(T.claim)+'</td><td class="n">'+b0(T.paid)+'</td><td class="n">'+b0(T.notpaid)+'</td><td class="n">'+b0(T.stm)+'</td><td class="n">'+b0(T.repSmt)+'</td><td class="n">'+b0(T.repNoStm)+'</td><td class="n">'+b0(T.manual)+'</td><td class="n">'+b0(T.actual)+'</td><td class="n">'+(T.target?b0(T.target)+'<br>'+pc(T.actual,T.target):'—')+'</td></tr></tbody></table></div></div>'+
     '<div class="card"><h3>STM รายงวด</h3><div class="scroll h"><table><thead><tr><th>งวด</th><th>เลขที่เอกสาร</th><th>กองทุน</th><th>REP</th><th>ประเภท</th><th class="n">ราย</th><th class="n">เรียกเก็บ</th><th class="n">รับจริง</th></tr></thead><tbody>'+
     D.stmRep.slice().sort((a,b)=>b.period.localeCompare(a.period)).map(s=>'<tr><td>'+mTh(s.period)+'</td><td class="mini">'+esc(s.docNo)+'</td><td>'+esc(s.fund)+'</td><td class="mini">'+esc(s.rep)+'</td><td>'+esc(s.type)+'</td><td class="n">'+b0(s.cases)+'</td><td class="n">'+b0(s.claim)+'</td><td class="n">'+b2(s.recv)+'</td></tr>').join('')+'</tbody></table></div></div>';
 }
-function expFunds(){csv('กองทุน_ปีงบ'+FY+'.csv',[['กองทุน','ชื่อ','หน่วยงาน','ราย','เรียกเก็บ','ชดเชยREP','ไม่ชดเชย','STMรับจริง','รอโอน','บันทึกเอง','ผลงานรายได้','เป้า']].concat(X.F.map(f=>[f.code,f.name,f.unit,f.n,f.claim,f.paid,f.notpaid,f.stm,f.repNoStm,f.manual,f.actual,f.target])))}
+function expFunds(){csv('กองทุน_ปีงบ'+FY+'.csv',[['กองทุน','ชื่อ','หน่วยงาน','ราย','เรียกเก็บ','ชดเชยREP','ไม่ชดเชย','STMรับจริง','โอนแล้วSMT','รอโอน','บันทึกเอง','ผลงานรายได้','เป้า']].concat(X.F.map(f=>[f.code,f.name,f.unit,f.n,f.claim,f.paid,f.notpaid,f.stm,f.repSmt,f.repNoStm,f.manual,f.actual,f.target])))}
 function pUnits(){
   const U={};(D.units.concat(['(ยังไม่กำหนดหน่วยงาน)'])).forEach(u=>U[u]={unit:u,funds:[],claim:0,notpaid:0,actual:0,target:0});
   X.F.forEach(f=>{const u=U[f.unit]||U['(ยังไม่กำหนดหน่วยงาน)'];u.funds.push(f);['claim','notpaid','actual','target'].forEach(k=>u[k]+=f[k])});
@@ -357,20 +404,20 @@ function expNp(){csv('ไม่ชดเชย_ปีงบ'+FY+'.csv',[['วั
 
 /* ===================== หน้า: กระทบยอด ===================== */
 function pRecon(){
-  const by={};X.rows.forEach(r=>{const t=by[r.tran]=by[r.tran]||{tran:r.tran,rep:r.rep,fund:r.fund,svc:r.svc,paid:0,recall:0,stm:r.stmPaid,per:r.stmPer};t.paid+=r.paid;t.recall+=r.recall});
+  const by={};X.rows.forEach(r=>{const t=by[r.tran]=by[r.tran]||{tran:r.tran,rep:r.rep,fund:r.fund,svc:r.svc,paid:0,recall:0,stm:r.stmPaid,per:r.stmPer,smt:r.smt||null};t.paid+=r.paid;t.recall+=r.recall});
   const T=Object.values(by),today=new Date().toISOString().slice(0,10);
   const age=s=>s?Math.floor((Date.parse(today)-Date.parse(s))/864e5):0;
-  const wait=T.filter(t=>t.stm==null&&t.paid-t.recall>0),diff=T.filter(t=>t.stm!=null&&Math.abs(t.stm-(t.paid-t.recall))>=1),ok=T.filter(t=>t.stm!=null&&Math.abs(t.stm-(t.paid-t.recall))<1);
+  const wait=T.filter(t=>t.stm==null&&!t.smt&&t.paid-t.recall>0),sent=T.filter(t=>t.stm==null&&t.smt),diff=T.filter(t=>t.stm!=null&&Math.abs(t.stm-(t.paid-t.recall))>=1),ok=T.filter(t=>t.stm!=null&&Math.abs(t.stm-(t.paid-t.recall))<1);
   const sum=(a,k)=>a.reduce((s,x)=>s+(typeof k==='function'?k(x):x[k]),0);
-  let h='<div class="kpis">'+kpi('ตรงกัน',b0(ok.length)+'<small>ราย</small>',b0(sum(ok,'stm'))+' บาท')+kpi('รอโอน (ยังไม่อยู่ใน STM)',b0(wait.length)+'<small>ราย</small>',b0(sum(wait,t=>t.paid-t.recall))+' บาท · เกิน 90 วัน '+wait.filter(t=>age(t.svc)>90).length+' ราย','hl')+
+  let h='<div class="kpis">'+kpi('ตรงกัน',b0(ok.length)+'<small>ราย</small>',b0(sum(ok,'stm'))+' บาท')+kpi('โอนแล้วตาม SMT',b0(sent.length)+'<small>ราย</small>',b0(sum(sent,t=>t.paid-t.recall))+' บาท · REP โครงการ จับคู่ทั้ง REP')+kpi('รอโอน (ไม่อยู่ใน STM/SMT)',b0(wait.length)+'<small>ราย</small>',b0(sum(wait,t=>t.paid-t.recall))+' บาท · เกิน 90 วัน '+wait.filter(t=>age(t.svc)>90).length+' ราย','hl')+
     kpi('ยอดไม่เท่ากัน',b0(diff.length)+'<small>ราย</small>','STM−REP '+b0(sum(diff,t=>t.stm-(t.paid-t.recall)))+' บาท')+kpi('อยู่ใน STM แต่ไม่มี REP',b0(D.stmOnly.length)+'<small>ราย</small>',b0(sum(D.stmOnly,'paid'))+' บาท')+'</div>';
-  const tabs=[['wait','รอโอน'],['diff','ยอดไม่เท่ากัน'],['only','STM ไม่มี REP']];
+  const tabs=[['wait','รอโอน'],['sent','โอนแล้วตาม SMT'],['diff','ยอดไม่เท่ากัน'],['only','STM ไม่มี REP']];
   h+='<div class="card"><div class="seg" style="margin-bottom:10px">'+tabs.map(([k,l])=>'<button class="'+(RCF===k?'on':'')+'" onclick="RCF=\''+k+'\';render()">'+l+'</button>').join('')+'</div>';
   let L,head,row;
   if(RCF==='only'){L=D.stmOnly;head='<th>งวด STM</th><th>กองทุน</th><th>REP / Trans ID</th><th>ประเภท</th><th class="n">เรียกเก็บ</th><th class="n">รับจริง</th>';row=t=>'<td>'+mTh(t.period)+'</td><td>'+esc(t.fund)+'</td><td class="mini">'+esc(t.rep)+'<br>'+esc(t.tran)+'</td><td>'+esc(t.kind)+'</td><td class="n">'+b2(t.claim)+'</td><td class="n">'+b2(t.paid)+'</td>';}
-  else{L=(RCF==='wait'?wait:diff).sort((a,b)=>(a.svc||'').localeCompare(b.svc||''));head='<th>วันที่รับบริการ</th><th class="n">ผ่านมา (วัน)</th><th>กองทุน</th><th>REP / Trans ID</th><th class="n">ชดเชย (REP)</th><th class="n">STM</th>';
-    row=t=>'<td>'+dTh(t.svc)+'</td><td class="n'+(age(t.svc)>90?' neg':'')+'">'+age(t.svc)+'</td><td>'+esc(t.fund)+'</td><td class="mini">'+esc(t.rep)+'<br>'+esc(t.tran)+'</td><td class="n">'+b2(t.paid-t.recall)+'</td><td class="n">'+(t.stm==null?'—':b2(t.stm)+'<div class="mini">'+mTh(t.per)+'</div>')+'</td>';}
-  h+='<p class="sub">จับคู่ด้วย Trans ID · STM ที่นำเข้าแล้ว '+b0(D.stmItemsCount)+' รายการในปีงบนี้ · รายการ “รอโอน” อาจยังไม่ได้นำเข้าไฟล์ STM ของงวดนั้น</p><div class="scroll h"><table><thead><tr>'+head+'</tr></thead><tbody>'+L.slice(0,800).map(t=>'<tr>'+row(t)+'</tr>').join('')+'</tbody></table></div>'+(L.length>800?'<p class="hint">แสดง 800 รายการแรก</p>':'')+'</div>';
+  else{L=(RCF==='wait'?wait:RCF==='sent'?sent:diff).sort((a,b)=>(a.svc||'').localeCompare(b.svc||''));head='<th>วันที่รับบริการ</th><th class="n">ผ่านมา (วัน)</th><th>กองทุน</th><th>REP / Trans ID</th><th class="n">ชดเชย (REP)</th><th class="n">'+(RCF==='sent'?'เงินโอน SMT':'STM')+'</th>';
+    row=t=>'<td>'+dTh(t.svc)+'</td><td class="n'+(age(t.svc)>90?' neg':'')+'">'+age(t.svc)+'</td><td>'+esc(t.fund)+'</td><td class="mini">'+esc(t.rep)+'<br>'+esc(t.tran)+'</td><td class="n">'+b2(t.paid-t.recall)+'</td><td class="n">'+(t.smt?'<div class="mini">'+esc(t.smt.key)+'<br>โอน '+dTh(t.smt.date)+(t.smt.amb?'<br>มีหลายรายการยอดเท่ากัน':'')+'</div>':t.stm==null?'—':b2(t.stm)+'<div class="mini">'+mTh(t.per)+'</div>')+'</td>';}
+  h+='<p class="sub">จับคู่ STM ด้วย Trans ID · REP โครงการที่ไม่มี STM เทียบเงินโอน SMT ด้วยโครงการ เดือน และยอดทั้ง REP · STM ที่นำเข้าแล้ว '+b0(D.stmItemsCount)+' รายการในปีงบนี้ · รายการ “รอโอน” อาจยังไม่ได้นำเข้าไฟล์ STM ของงวดนั้น</p><div class="scroll h"><table><thead><tr>'+head+'</tr></thead><tbody>'+L.slice(0,800).map(t=>'<tr>'+row(t)+'</tr>').join('')+'</tbody></table></div>'+(L.length>800?'<p class="hint">แสดง 800 รายการแรก</p>':'')+'</div>';
   $('page').innerHTML=h;
 }
 
@@ -385,43 +432,44 @@ function smtWaitMatch(all){
   return all;
 }
 function pSmt(){
-  const all=smtWaitMatch(smtRows()),L=all.filter(x=>FT.fy(String(x.date).slice(0,7))===FY);
-  const how='<ol class="ins"><li>เปิดเว็บ smt.nhso.go.th › รายงานการโอนเงินงบกองทุน (ไม่ต้อง login)</li><li>กด “ค้นหาหน่วยบริการ” ใส่รหัส 11166 เลือกปีงบและช่วงวันที่ แล้วกดค้นหา</li><li>กด Export Excel แล้วนำไฟล์เข้าที่หน้า “นำเข้าไฟล์” · นำเข้าช่วงวันที่เดิมซ้ำได้ ระบบแทนที่ข้อมูลช่วงนั้นให้</li></ol>';
+  const all=smtAll(),L=all.filter(x=>FT.fy(String(x.date).slice(0,7))===FY);
+  const how='<ol class="ins"><li>เปิดเว็บ smt.nhso.go.th › รายงานการโอนเงินงบกองทุน (ไม่ต้อง login)</li><li>กด “ค้นหาหน่วยบริการ” ใส่รหัส 11166 เลือกปีงบและช่วงวันที่ แล้วกดค้นหา</li><li>กด Export Excel แล้วนำไฟล์เข้าที่หน้า “นำเข้าไฟล์” · นำเข้าช่วงวันที่เดิมซ้ำได้ ระบบแทนที่ข้อมูลช่วงนั้นให้ และถามก่อนถ้ามีรายการเดิมจะหาย</li></ol>';
   if(!all.length){$('page').innerHTML='<div class="card"><h3>ยังไม่มีข้อมูลเงินโอนจาก SMT</h3><p class="sub">ข้อมูลนี้ไม่ดึงเอง ดาวน์โหลดเมื่ออยากดูแล้วนำเข้า</p>'+how+'<button class="btn s" onclick="go(\'upload\')">ไปหน้านำเข้าไฟล์</button></div>';return}
   const sm=(a,k)=>r2(a.reduce((s,x)=>s+(typeof k==='function'?k(x):(+x[k]||0)),0));
   const last=all.map(x=>x.date).sort().pop(),bat=new Set(L.map(x=>x.date+'|'+x.batch+'|'+x.seq)).size;
   // จับคู่งวด: SMT (ทุกปีงบ) ↔ STM ราย เลขที่เอกสาร / REP ราย REP No.
-  const S={};all.forEach(x=>{const o=S[x.key]=S[x.key]||{key:x.key,got:0,net:0,hold:0,deduct:0,last:'',fy:0,fund:x.fund};o.got+=x.net+x.deduct;o.net+=x.net;o.hold+=x.hold;o.deduct+=x.deduct;if(x.date>o.last)o.last=x.date;if(FT.fy(x.date.slice(0,7))===FY)o.fy=1});
+  const S={};all.forEach(x=>{const o=S[x.key]=S[x.key]||{key:x.key,got:0,net:0,held:0,last:'',fy:0,fund:x.fund};o.got+=x.net+x.deduct;o.net+=x.net;if(!x.holdDone)o.held+=x.hold;if(x.date>o.last)o.last=x.date;if(FT.fy(x.date.slice(0,7))===FY)o.fy=1});
   const M={};(D.stmDocs||[]).forEach(d=>{const k=FT.stmToSmt(d.docNo)||String(d.docNo).toUpperCase();const o=M[k]=M[k]||{key:k,src:'STM',ref:[],fund:d.fund,per:d.period,exp:0};o.ref.push(d.docNo);o.exp+=d.recv;if(d.period>o.per)o.per=d.period});
-  (D.repSum||[]).forEach(r=>{if(M[r.rep])return;M[r.rep]={key:r.rep,src:'REP',ref:[r.rep],fund:r.fund,per:'',exp:r.paid}});
-  const rows=Object.values(M).filter(m=>(m.per&&FT.fy(m.per)===FY)||(S[m.key]&&S[m.key].fy)).map(m=>{const t=S[m.key];return Object.assign({},m,{got:t?r2(t.got):null,last:t?t.last:'',diff:t?r2(t.got-m.exp):null})});
+  const RS=repSmt();(D.repSum||[]).forEach(r=>{const a=RS[r.rep]||{},i=repInfo(r.rep),k=a.key||r.rep;if(M[k]||(i&&!(r.paid>0)))return;
+    M[k]={key:k,src:'REP',ref:[r.rep],fund:r.fund,per:i?i.date.slice(0,7):'',exp:r.paid,amb:a.amb,near:a.near}});
+  const rows=Object.values(M).filter(m=>(m.per&&FT.fy(m.per)===FY)||(S[m.key]&&S[m.key].fy)).map(m=>{const t=S[m.key];return Object.assign({},m,{got:t?r2(t.got):null,last:t?t.last:'',held:t?r2(t.held):0,diff:t?r2(t.got-m.exp):null})});
   const ok=rows.filter(x=>x.got!=null&&Math.abs(x.diff)<1),bad=rows.filter(x=>x.got!=null&&Math.abs(x.diff)>=1),none=rows.filter(x=>x.got==null);
   const nomatch=Object.values(S).filter(x=>x.fy&&!M[x.key]);
   const follow=L.filter(x=>x.hold||x.deduct||x.wait||x.net<0);
   let h='<div class="take">เงินโอนจริงจาก SMT ข้อมูลถึงวันที่ <b>'+dTh(last)+'</b> · ปีงบ '+FY+' โอนแล้ว <b>'+b0(bat)+'</b> ครั้ง เข้าบัญชี <b>'+b2(sm(L,'net'))+' บาท</b>'+
     '<br>งวดที่มี STM/REP ในระบบ: ตรงกัน '+ok.length+' · ยอดต่างกัน '+bad.length+' · ยังไม่เห็นเงินโอน '+none.length+' งวด</div>';
   h+='<div class="kpis">'+kpi('โอนเข้าบัญชีแล้ว',mb(sm(L,'net'))+'<small>ล้าน</small>',b0(bat)+' ครั้ง · '+b0(L.length)+' รายการ','hl')+
-    kpi('ยอดตามงวด',mb(sm(L,'amt'))+'<small>ล้าน</small>','ก่อนชะลอ/หัก')+
-    kpi('ชะลอการโอน',b2(sm(L,'hold'))+'<small>บาท</small>',L.filter(x=>x.hold).length+' รายการ')+
+    kpi('ยอดตามงวด',mb(sm(L,x=>x.amt-(x.holdDone?x.hold:0)))+'<small>ล้าน</small>','ก่อนชะลอ/หัก (ไม่นับซ้ำยอดชะลอที่โอนแล้ว)')+
+    kpi('ชะลอการโอน (ยังไม่โอน)',b2(sm(L,x=>x.holdDone?0:x.hold))+'<small>บาท</small>',L.filter(x=>x.hold&&!x.holdDone).length+' รายการ'+(L.some(x=>x.holdDone)?' · โอนแล้ว '+L.filter(x=>x.holdDone).length+' รายการ '+b2(sm(L,x=>x.holdDone?x.hold:0))+' บาท':''))+
     kpi('หักจากยอดโอน',b2(sm(L,'deduct'))+'<small>บาท</small>',L.filter(x=>x.deduct).length+' รายการ')+
     kpi('เงินรอหักกลบ (ยังไม่หัก)',b2(sm(L,x=>x.waitDone?0:x.wait))+'<small>บาท</small>',L.filter(x=>x.wait&&!x.waitDone).length+' รายการ'+(L.some(x=>x.waitDone)?' · หักแล้ว '+L.filter(x=>x.waitDone).length+' รายการ '+b2(sm(L,x=>x.waitDone?x.wait:0))+' บาท':''))+'</div>';
   const tabs=[['yoy','เทียบ 3 ปี / คาดการณ์'],['match','เทียบงวด STM/REP'],['none','ยังไม่เห็นเงินโอน'],['nomatch','SMT ไม่มีในระบบ'],['follow','ชะลอ / หัก / รอหักกลบ'],['fund','รายกองทุน'],['list','รายการโอนทั้งหมด']];
   h+='<div class="card"><div class="seg" style="margin-bottom:10px;flex-wrap:wrap">'+tabs.map(([k,l])=>'<button class="'+(SMF===k?'on':'')+'" onclick="SMF=\''+k+'\';render()">'+l+'</button>').join('')+'</div>';
   const tb=(head,list,row,note)=>(note?'<p class="sub">'+note+'</p>':'')+'<div class="scroll h"><table><thead><tr>'+head+'</tr></thead><tbody>'+(list.length?list.slice(0,800).map(x=>'<tr>'+row(x)+'</tr>').join(''):'<tr><td colspan="9" class="hint">ไม่มีรายการ</td></tr>')+'</tbody></table></div>'+(list.length>800?'<p class="hint">แสดง 800 รายการแรก</p>':'');
-  const st=x=>x.got==null?'<span class="pill w">ยังไม่เห็นเงินโอน</span>':Math.abs(x.diff)<1?'<span class="pill r">ตรงกัน</span>':'<span class="pill p">ต่างกัน</span>';
-  const mrow=x=>'<td>'+esc(x.key)+'<div class="mini">'+esc(x.src)+' '+esc(x.ref.join(', '))+'</div></td><td>'+esc(x.fund)+(x.per?'<div class="mini">'+mTh(x.per)+'</div>':'')+'</td><td class="n">'+b2(x.exp)+'</td><td class="n">'+(x.got==null?'—':b2(x.got))+'</td><td class="n'+(x.diff<=-1?' neg':'')+'">'+(x.diff==null?'—':b2(x.diff))+'</td><td>'+(x.last?dTh(x.last):'—')+'</td><td>'+st(x)+'</td>';
+  const st=x=>x.held>0.01&&x.got!=null?'<span class="pill w">ถูกชะลอ '+b2(x.held)+'</span>':x.got==null?'<span class="pill w">ยังไม่เห็นเงินโอน</span>':Math.abs(x.diff)<1?'<span class="pill r">ตรงกัน</span>':'<span class="pill p">ต่างกัน</span>';
+  const mrow=x=>'<td>'+esc(x.key)+'<div class="mini">'+esc(x.src)+' '+esc(x.ref.join(', '))+(x.amb?' · มีหลายรายการยอดเท่ากัน จับคู่ตามลำดับ':'')+(x.near?'<br>ยอดเท่ากับ '+esc(x.near.join(', '))+' แต่คนละเดือน ตรวจเอง':'')+'</div></td><td>'+esc(x.fund)+(x.per?'<div class="mini">'+mTh(x.per)+'</div>':'')+'</td><td class="n">'+b2(x.exp)+'</td><td class="n">'+(x.got==null?'—':b2(x.got))+'</td><td class="n'+(x.diff<=-1?' neg':'')+'">'+(x.diff==null?'—':b2(x.diff))+'</td><td>'+(x.last?dTh(x.last):'—')+'</td><td>'+st(x)+'</td>';
   const mhead='<th>เลขงวด SMT</th><th>กองทุน</th><th class="n">ตาม STM/REP</th><th class="n">SMT ได้จริง</th><th class="n">ผลต่าง</th><th>โอนล่าสุด</th><th>สถานะ</th>';
-  const note='จับคู่ STM ด้วยเลขงวด เช่น 11166_IPUCS256911_06 ↔ 6911_IP_06 และ REP ด้วย REP No. · “ได้จริง” = คงเหลือ + ยอดที่ถูกหักไปใช้หนี้อื่น (รวมรายการอุทธรณ์ของงวดเดียวกัน)';
+  const note='จับคู่ STM ด้วยเลขงวด เช่น 11166_IPUCS256911_06 ↔ 6911_IP_06 และ REP โครงการ เช่น DNAP69100100126 ↔ DNAP7001100001 ด้วยโครงการ เดือน และยอดที่เท่ากัน · “ได้จริง” = คงเหลือ + ยอดที่ถูกหักไปใช้หนี้อื่น (รวมรายการอุทธรณ์ของงวดเดียวกัน)';
   if(SMF==='match')h+=tb(mhead,rows.sort((a,b)=>(a.got==null)-(b.got==null)||Math.abs(b.diff||0)-Math.abs(a.diff||0)),mrow,note);
   else if(SMF==='none')h+=tb(mhead,none.sort((a,b)=>(a.per||'').localeCompare(b.per||'')),mrow,'งวดที่มี STM/REP ในระบบแต่ยังไม่พบในไฟล์ SMT ที่นำเข้า — ถ้าข้อมูล SMT ยังไม่ครอบคลุมช่วงวันที่โอน ให้ดาวน์โหลดเพิ่ม');
   else if(SMF==='nomatch')h+=tb('<th>เลขงวด SMT</th><th>กองทุน</th><th class="n">ได้จริง</th><th>โอนล่าสุด</th>',nomatch.sort((a,b)=>b.got-a.got),x=>'<td>'+esc(x.key)+'</td><td>'+esc(x.fund)+'</td><td class="n">'+b2(x.got)+'</td><td>'+dTh(x.last)+'</td>','เงินที่โอนมาแล้วแต่ยังไม่มีไฟล์ STM/REP ของงวดนั้นในระบบ (เช่น เงินจัดสรรล่วงหน้า หรือยังไม่ได้นำเข้าไฟล์)');
   else if(SMF==='yoy'){h+=smtYoy(all,last);$('page').innerHTML=h+'</div><div class="card"><h3>อัปเดตข้อมูล SMT</h3>'+how+'</div>';smtYoyChart();return}
-  else if(SMF==='fund'){const G={};L.forEach(x=>{const o=G[x.fund]=G[x.fund]||{fund:x.fund,n:0,amt:0,hold:0,deduct:0,wait:0,net:0};o.n++;['amt','hold','deduct','net'].forEach(k=>o[k]+=x[k]);if(!x.waitDone)o.wait+=x.wait});
-    h+=tb('<th>กองทุน</th><th class="n">รายการ</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ</th><th class="n">หัก</th><th class="n">รอหักกลบ (ยังไม่หัก)</th><th class="n">เข้าบัญชี</th>',Object.values(G).sort((a,b)=>b.net-a.net),x=>'<td>'+esc(x.fund)+'</td><td class="n">'+x.n+'</td><td class="n">'+b2(x.amt)+'</td><td class="n">'+b2(x.hold)+'</td><td class="n">'+b2(x.deduct)+'</td><td class="n">'+b2(x.wait)+'</td><td class="n">'+b2(x.net)+'</td>')}
+  else if(SMF==='fund'){const G={};L.forEach(x=>{const o=G[x.fund]=G[x.fund]||{fund:x.fund,n:0,amt:0,hold:0,deduct:0,wait:0,net:0};o.n++;['amt','deduct','net'].forEach(k=>o[k]+=x[k]);if(x.holdDone)o.amt-=x.hold;else o.hold+=x.hold;if(!x.waitDone)o.wait+=x.wait});
+    h+=tb('<th>กองทุน</th><th class="n">รายการ</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ (ยังไม่โอน)</th><th class="n">หัก</th><th class="n">รอหักกลบ (ยังไม่หัก)</th><th class="n">เข้าบัญชี</th>',Object.values(G).sort((a,b)=>b.net-a.net),x=>'<td>'+esc(x.fund)+'</td><td class="n">'+x.n+'</td><td class="n">'+b2(x.amt)+'</td><td class="n">'+b2(x.hold)+'</td><td class="n">'+b2(x.deduct)+'</td><td class="n">'+b2(x.wait)+'</td><td class="n">'+b2(x.net)+'</td>')}
   else{const list=(SMF==='follow'?follow:L).slice().sort((a,b)=>b.date.localeCompare(a.date));
     h+=tb('<th>วันที่โอน</th><th>Batch</th><th>งวด/เลขที่เบิกจ่าย</th><th>กองทุน</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ</th><th class="n">หัก</th><th class="n">รอหักกลบ</th><th class="n">คงเหลือ</th>',list,
-      x=>'<td>'+dTh(x.date)+'</td><td>'+esc(x.batch)+'</td><td>'+esc(x.doc)+'</td><td>'+esc(x.fund)+'<div class="mini">'+esc(x.sub)+'</div></td><td class="n">'+b2(x.amt)+'</td><td class="n">'+(x.hold?b2(x.hold):'')+'</td><td class="n">'+(x.deduct?b2(x.deduct)+(x.fromWait?'<div class="mini">หักยอดที่รอเมื่อ '+dTh(x.fromWait)+'</div>':''):'')+'</td><td class="n">'+(x.wait?(x.waitDone?'<s class="mini">'+b2(x.wait)+'</s><div><span class="pill r">หักแล้ว '+dTh(x.waitDone)+'</span></div>':b2(x.wait)):'')+'</td><td class="n'+(x.net<0?' neg':'')+'">'+b2(x.net)+'</td>',
-      SMF==='follow'?'เงินที่ถูกชะลอ ถูกหัก หรือรอหักกลบ · ยอดรอหักกลบที่ภายหลังถูกหักจริง (งวด กองทุน และยอดตรงกัน) ขึ้นว่า “หักแล้ว” และไม่นับในการ์ดเงินรอหักกลบ — ดูรายละเอียดหรือสอบถามผู้รับผิดชอบที่หน้า SMT (คอลัมน์ รายละเอียดการโอนเงิน)':'')}
+      x=>'<td>'+dTh(x.date)+'</td><td>'+esc(x.batch)+'</td><td>'+esc(x.doc)+'</td><td>'+esc(x.fund)+'<div class="mini">'+esc(x.sub)+'</div></td><td class="n">'+b2(x.amt)+(x.fromHold?'<div class="mini">โอนยอดที่ชะลอเมื่อ '+dTh(x.fromHold)+'</div>':'')+'</td><td class="n">'+(x.hold?(x.holdDone?'<s class="mini">'+b2(x.hold)+'</s><div><span class="pill r">โอนแล้ว '+dTh(x.holdDone)+'</span></div>':b2(x.hold)):'')+'</td><td class="n">'+(x.deduct?b2(x.deduct)+(x.fromWait?'<div class="mini">หักยอดที่รอเมื่อ '+dTh(x.fromWait)+'</div>':''):'')+'</td><td class="n">'+(x.wait?(x.waitDone?'<s class="mini">'+b2(x.wait)+'</s><div><span class="pill r">หักแล้ว '+dTh(x.waitDone)+'</span></div>':b2(x.wait)):'')+'</td><td class="n'+(x.net<0?' neg':'')+'">'+b2(x.net)+'</td>',
+      SMF==='follow'?'เงินที่ถูกชะลอ ถูกหัก หรือรอหักกลบ · ยอดชะลอที่ภายหลังโอนจริง (งวด กองทุน และยอดตรงกัน) ขึ้นว่า “โอนแล้ว” และไม่นับในการ์ดชะลอ · ยอดรอหักกลบที่ภายหลังถูกหักจริง (งวด กองทุน และยอดตรงกัน) ขึ้นว่า “หักแล้ว” และไม่นับในการ์ดเงินรอหักกลบ — ดูรายละเอียดหรือสอบถามผู้รับผิดชอบที่หน้า SMT (คอลัมน์ รายละเอียดการโอนเงิน)':'')}
   h+='</div><div class="card"><h3>อัปเดตข้อมูล SMT</h3>'+how+'</div>';
   $('page').innerHTML=h;
 }
@@ -532,26 +580,34 @@ function pCash(){
   const avgRec=full.length?full.reduce((a,x)=>a+x.rec,0)/full.length:0,avgSmt=full.length?full.reduce((a,x)=>a+(F.bym[x.month]||0),0)/full.length:0;
   const otherDef=Math.max(0,r2(avgRec-avgSmt)),other=CASHO==null?otherDef:CASHO;
   if(C){
-    h+='<div class="take">เงินใช้ได้จริง <b>'+(C.usable!=null?b0(C.usable)+' บาท':'—')+'</b>'+(C.balDate?' ณ '+dTh(C.balDate):'')+' · จ่ายเงินบำรุงเฉลี่ย <b>'+b0(avgPay)+'</b> บาท/เดือน (3 เดือนล่าสุด)'+
+    h+='<div class="take">เงินใช้ได้จริง <b>'+(C.usable!=null?b0(C.usable)+' บาท':'—')+'</b>'+(C.balDate?' ณ '+dTh(C.balDate):'')+' · จ่ายเงินบำรุงเฉลี่ย <b>'+b0(avgPay)+'</b> บาท/เดือน ('+full.length+' เดือนล่าสุด)'+
       (avgPay&&C.usable!=null?' · พอจ่ายได้ราว <b>'+(C.usable/avgPay).toFixed(1)+' เดือน</b>':'')+'</div>';
     h+='<div class="kpis">'+kpi('เงินใช้ได้จริง',mb(C.usable||0)+'<small>ล้าน</small>',C.balDate?'ตาม 407 ณ '+dTh(C.balDate):'ยังไม่มีข้อมูล 407','hl')+
       (C.snap?kpi('เงินรอจัดสรร (UC)',mb(C.snap.pending)+'<small>ล้าน</small>','รายงานการเงิน ณ '+dTh(C.snap.asof)):'')+
       (C.ap?kpi('หนี้ค้างชำระ',mb(C.ap.total)+'<small>ล้าน</small>',b0(C.ap.n)+' ใบ ณ '+dTh(C.ap.asof)):'')+
       kpi('จ่ายเฉลี่ย/เดือน',mb(avgPay)+'<small>ล้าน</small>',full.length?'เฉลี่ย '+full.map(x=>mTh(x.month)).join(', '):'ยังไม่มีรายงานรับ-จ่ายรายเดือน')+'</div>';
   }
-  // คาดการณ์เงินคงเหลือรายเดือน
+  // คาดการณ์เงินคงเหลือรายเดือน 2 แบบ: จ่ายเท่าเฉลี่ยจริง / จ่ายตามแผนเงินบำรุง (รายรับชุดเดียวกัน)
   if(C&&C.usable!=null&&curI<12){
-    const pin=FYM.map(()=>0),pout=FYM.map(()=>0);(C.plans||[]).forEach(p=>{const i=FYM.findIndex((_,k)=>fyM(k)===p.due.slice(0,7));if(i<0||p.due<=bD)return;(p.kind==='แผนรับเงิน'?pin:pout)[i]+=p.amount});
-    let bal=C.usable,low={v:Infinity,i:-1};const rows=[];
-    for(let i=curI;i<12;i++){const k=i===curI?frac:1,ot=r2(other*k),py=r2(avgPay*k),ap=CASHAP&&i===curI&&C.ap?C.ap.total:0,inn=F.f[i]+ot+pin[i],out=py+pout[i]+ap;bal=r2(bal+inn-out);if(bal<low.v)low={v:bal,i};
-      rows.push({i,smt:F.f[i],other:ot,pin:pin[i],pay:py,pout:pout[i],ap,bal})}
-    const flag=v=>v<0?'<span class="pill p">ติดลบ</span>':v<avgPay?'<span class="pill w">ตึง</span>':'';
-    h+='<div class="card"><h3>คาดการณ์เงินใช้ได้จริงสิ้นเดือน ถึง ก.ย. '+String(FY).slice(2)+'</h3><p class="sub">เริ่มจากเงินใช้ได้จริงล่าสุด + เงินโอน SMT ที่คาด ('+(F.n>1?'เฉลี่ย 2 ปีก่อน':F.n?'ปีก่อน':'ไม่มีข้อมูล SMT ปีก่อน')+') + รายรับอื่น + แผนรับใน CashDash − จ่ายเฉลี่ย − แผนจ่ายใน CashDash · “ตึง” = เหลือน้อยกว่าจ่าย 1 เดือน · เดือนแรกนับเฉพาะวันที่เหลือหลัง '+dTh(bD)+' · ตัวเลขนี้เป็นการประมาณ</p>'+
-      '<div class="tools" style="gap:12px;align-items:center"><label style="margin:0">รายรับอื่นนอก SMT ต่อเดือน</label><input type="number" style="width:150px" value="'+Math.round(other)+'" onchange="CASHO=this.value===\'\'?null:+this.value;render()"><span class="hint">ค่าเริ่มต้น '+b0(otherDef)+' = รับเงินบำรุงเฉลี่ย 3 เดือน − เงินโอน SMT เดือนเดียวกัน</span>'+
-      (C.ap?'<label style="margin:0"><input type="checkbox" '+(CASHAP?'checked':'')+' onchange="CASHAP=this.checked;render()"> รวมจ่ายหนี้ค้าง '+b0(C.ap.total)+' บาทในเดือนแรก</label>':'')+'</div>'+
-      (low.i>=0&&low.v<avgPay?'<div class="msg wn">เดือนที่เงินน้อยที่สุดคือ '+FYM[low.i]+' เหลือราว '+b0(low.v)+' บาท</div>':'')+
-      '<div class="scroll"><table><thead><tr><th>เดือน</th><th class="n">เงินโอน SMT</th><th class="n">รายรับอื่น</th><th class="n">แผนรับ</th><th class="n">จ่ายเฉลี่ย</th><th class="n">แผนจ่าย</th>'+(CASHAP?'<th class="n">หนี้ค้าง</th>':'')+'<th class="n">คงเหลือสิ้นเดือน</th><th></th></tr></thead><tbody>'+
-      rows.map(r=>'<tr><td>'+FYM[r.i]+'</td><td class="n">'+b0(r.smt)+'</td><td class="n">'+b0(r.other)+'</td><td class="n">'+(r.pin?b0(r.pin):'')+'</td><td class="n">'+b0(r.pay)+'</td><td class="n">'+(r.pout?b0(r.pout):'')+'</td>'+(CASHAP?'<td class="n">'+(r.ap?b0(r.ap):'')+'</td>':'')+'<td class="n'+(r.bal<0?' neg':'')+'"><b>'+b0(r.bal)+'</b></td><td>'+flag(r.bal)+'</td></tr>').join('')+'</tbody></table></div></div>';
+    const idx=d=>FYM.findIndex((_,k)=>fyM(k)===d.slice(0,7)),pin=FYM.map(()=>0),pout=FYM.map(()=>0),late=[];
+    // แผนใน CashDash ที่เลยกำหนดแต่ยังไม่ปิด = ยังไม่จ่าย/ยังไม่รับ → นับในเดือนแรก (แบบเดียวกับ CashDash)
+    (C.plans||[]).forEach(p=>{const od=p.due<=bD,i=od?curI:idx(p.due);if(i<0)return;if(od)late.push(p);(p.kind==='แผนรับเงิน'?pin:pout)[i]+=p.amount});
+    const hasPlan=!!(PL&&PL.budget&&FT.fy(bM)===FY),rest=hasPlan?PL.plan.slice(curI+1):[],avgPlan=rest.length?r2(rest.reduce((a,v)=>a+v,0)/rest.length):hasPlan?PL.plan[curI]:0;
+    let ba=C.usable,bp=C.usable;const la={v:Infinity,i:-1},lp={v:Infinity,i:-1},rows=[];
+    for(let i=curI;i<12;i++){const k=i===curI?frac:1,ot=r2(other*k),py=r2(avgPay*k),pp=hasPlan?r2(PL.plan[i]*k):0,ap=CASHAP&&i===curI&&C.ap?C.ap.total:0,net=F.f[i]+ot+pin[i]-pout[i]-ap;
+      ba=r2(ba+net-py);bp=r2(bp+net-pp);if(ba<la.v){la.v=ba;la.i=i}if(bp<lp.v){lp.v=bp;lp.i=i}
+      rows.push({i,smt:F.f[i],other:ot,pin:pin[i],pay:py,plan:pp,pout:pout[i],ap,ba,bp})}
+    const flag=(v,lim)=>v<0?' <span class="pill p">ติดลบ</span>':v<lim?' <span class="pill w">ตึง</span>':'',bc=(v,lim)=>'<td class="n'+(v<0?' neg':'')+'"><b>'+b0(v)+'</b>'+flag(v,lim)+'</td>',nA=full.length;
+    h+='<div class="card"><h3>คาดการณ์เงินใช้ได้จริงสิ้นเดือน ถึง ก.ย. '+String(FY).slice(2)+'</h3><p class="sub">เริ่มจากเงินใช้ได้จริงล่าสุด + เงินโอน SMT ที่คาด ('+(F.n>1?'เฉลี่ย 2 ปีก่อน':F.n?'ปีก่อน':'ไม่มีข้อมูล SMT ปีก่อน')+') + รายรับอื่น + แผนรับใน CashDash แล้วหักรายจ่าย 2 แบบ: <b>จ่ายเท่าเดิม</b> = เฉลี่ยจ่ายจริง '+nA+' เดือนล่าสุด · <b>จ่ายตามแผน</b> = แผนเงินบำรุงรายเดือน · “ตึง” = เหลือน้อยกว่าจ่าย 1 เดือน · เดือนแรกนับเฉพาะวันที่เหลือหลัง '+dTh(bD)+' · ตัวเลขนี้เป็นการประมาณ</p>'+
+      '<div class="kpis">'+kpi('สิ้น ก.ย. ถ้าจ่ายเท่าเดิม',mb(ba)+'<small>ล้าน</small>','จ่ายเฉลี่ย '+b0(avgPay)+' บาท/เดือน · ต่ำสุด '+FYM[la.i]+' '+mb(la.v)+' ล้าน')+
+      (hasPlan?kpi('สิ้น ก.ย. ถ้าจ่ายตามแผน',mb(bp)+'<small>ล้าน</small>','แผนที่เหลือเฉลี่ย '+b0(avgPlan)+' บาท/เดือน · ต่ำสุด '+FYM[lp.i]+' '+mb(lp.v)+' ล้าน','hl')+kpi('ต่างกัน',mb(ba-bp)+'<small>ล้าน</small>','ใช้จริงมักต่ำกว่าแผน ผลจริงน่าจะอยู่ระหว่างสองแบบ'):'')+'</div>'+
+      (hasPlan?'':'<div class="msg wn">ยังไม่ได้เชื่อมชีตแผนเงินบำรุง จึงแสดงได้แบบเดียว</div>')+
+      (late.length?'<div class="msg wn">แผนใน CashDash เลยกำหนดแต่ยังไม่ปิด '+late.length+' รายการ นับไว้ในเดือนแรก: '+late.map(p=>esc(p.title||p.kind)+' '+(p.kind==='แผนรับเงิน'?'รับ ':'จ่าย ')+b0(p.amount)+' (กำหนด '+dTh(p.due)+')').join(' · ')+' — ถ้าจ่ายหรือรับแล้ว ให้ปิดสถานะใน CashDash</div>':'')+
+      '<div class="tools" style="gap:12px;align-items:center"><label style="margin:0">รายรับอื่นนอก SMT ต่อเดือน</label><input type="number" style="width:150px" value="'+Math.round(other)+'" onchange="CASHO=this.value===\'\'?null:+this.value;render()"><span class="hint">ค่าเริ่มต้น '+b0(otherDef)+' = รับเงินบำรุงเฉลี่ย '+nA+' เดือน − เงินโอน SMT เดือนเดียวกัน</span>'+
+      (C.ap?'<label style="margin:0"><input type="checkbox" '+(CASHAP?'checked':'')+' onchange="CASHAP=this.checked;render()"> ลองดูกรณีเคลียร์หนี้ค้าง '+b0(C.ap.total)+' บาททั้งหมดในเดือนแรก</label>':'')+'</div>'+
+      (C.ap?'<p class="hint">รายจ่ายทั้งสองแบบรวมการทยอยจ่ายหนี้ค้างตามปกติอยู่แล้ว ช่องเคลียร์หนี้จึงเป็นกรณีแย่สุด (นับซ้ำบางส่วน) · ถ้าแผนจ่ายใน CashDash อยู่ในแผนเงินบำรุงแล้ว แบบจ่ายตามแผนจะนับรายการนั้นซ้ำ</p>':'')+
+      '<div class="scroll"><table><thead><tr><th>เดือน</th><th class="n">เงินโอน SMT</th><th class="n">รายรับอื่น</th><th class="n">แผนรับ</th><th class="n">แผนจ่าย (CashDash)</th>'+(CASHAP?'<th class="n">หนี้ค้าง</th>':'')+'<th class="n">จ่ายเฉลี่ย</th><th class="n">คงเหลือ (เท่าเดิม)</th>'+(hasPlan?'<th class="n">แผนเงินบำรุง</th><th class="n">คงเหลือ (ตามแผน)</th>':'')+'</tr></thead><tbody>'+
+      rows.map(r=>'<tr><td>'+FYM[r.i]+'</td><td class="n">'+b0(r.smt)+'</td><td class="n">'+b0(r.other)+'</td><td class="n">'+(r.pin?b0(r.pin):'')+'</td><td class="n">'+(r.pout?b0(r.pout):'')+'</td>'+(CASHAP?'<td class="n">'+(r.ap?b0(r.ap):'')+'</td>':'')+'<td class="n">'+b0(r.pay)+'</td>'+bc(r.ba,avgPay)+(hasPlan?'<td class="n">'+b0(r.plan)+'</td>'+bc(r.bp,avgPlan):'')+'</tr>').join('')+'</tbody></table></div></div>';
   }
   // รับ-จ่ายจริงรายเดือนจาก CashDash
   if(C&&ms.length){const L=ms.filter(x=>FT.fy(x.month)>=FY-1);
@@ -569,11 +625,12 @@ function pCash(){
 }
 
 /* ===================== หน้า: นำเข้าไฟล์ ===================== */
+const verNum=v=>String(v||'').split('.').reduce((a,x)=>a*1000+(+x||0),0);
 function pUpload(){
   const dr=D.drive||{};
-  let h=(D.version&&D.version<'1.2.1'?'<div class="msg wn">โค้ดฝั่ง Apps Script ยังเป็นรุ่น '+esc(D.version)+' — วาง Code.gs และ Parse.gs รุ่นใหม่แล้ว Deploy เวอร์ชันใหม่ เพื่อให้จำการเลือกคอลัมน์และอ่านไฟล์ใน Drive แบบใหม่ได้</div>':'')+'<div class="card"><h3>อัปโหลดไฟล์ REP / STM / SMT จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…), Statement (STM_…) และรายงานการโอนเงินจาก SMT (Export Excel) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
+  let h=(D.version&&verNum(D.version)<verNum('1.6.2')?'<div class="msg wn">โค้ดฝั่ง Apps Script ยังเป็นรุ่น '+esc(D.version)+' — คำเตือนก่อนแทนที่ข้อมูลเดิมจะทำงานเมื่อ Deploy รุ่น 1.6.2</div>':'')+'<div class="card"><h3>อัปโหลดไฟล์ REP / STM / SMT จากเครื่อง</h3><p class="sub">ไฟล์ Excel จาก e-Claim (REP_individual_…), Statement (STM_…) และรายงานการโอนเงินจาก SMT (Export Excel) · เลือกได้หลายไฟล์ · ระบบอ่านในเครื่องนี้แล้วส่งเฉพาะยอดเงิน/รหัสรายการ — ไม่ส่งชื่อ HN เลขบัตรผู้ป่วย</p>'+
     '<div class="drop" id="drop" onclick="$(\'fin\').click()"><b>วางไฟล์ที่นี่ หรือกดเพื่อเลือกไฟล์</b><div class="hint">.xlsx / .xls</div></div><input type="file" id="fin" class="hide" multiple accept=".xlsx,.xls" onchange="readFiles(this.files);this.value=\'\'">'+
-    '<div class="files" id="upq">'+upqHtml()+'</div>'+(UPQ.some(u=>u.p&&u.ok&&!u.done)?'<div class="row" style="margin-top:12px"><button class="btn" onclick="saveAll()">บันทึกทุกไฟล์ที่พร้อม</button><button class="btn gh" onclick="UPQ=[];render()">ล้างรายการ</button></div>':'')+'<div id="upm"></div></div>';
+    '<div class="files" id="upq">'+upqHtml()+'</div>'+(UPQ.some(u=>u.p&&u.ok&&!u.done&&!u.need)?'<div class="row" style="margin-top:12px"><button class="btn" onclick="saveAll()">บันทึกทุกไฟล์ที่พร้อม</button><button class="btn gh" onclick="UPQ=[];render()">ล้างรายการ</button></div>':'')+'<div id="upm"></div></div>';
   h+='<div class="card"><h3>รับไฟล์จาก Google Drive</h3>'+(dr.ready?
     '<p class="sub">งานประกันวางไฟล์ในโฟลเดอร์ <a href="'+esc(dr.url)+'" target="_blank" rel="noopener">รับไฟล์ REP-STM</a> แล้วกดประมวลผล · ไฟล์ที่นำเข้าแล้วจะย้ายไปโฟลเดอร์ “ประมวลผลแล้ว”</p>'+
     '<div class="row"><b>รอประมวลผล '+(dr.files||[]).length+' ไฟล์</b><button class="btn s" onclick="procDrive()"'+((dr.files||[]).length?'':' disabled')+'>ประมวลผลตอนนี้</button></div>'+
@@ -597,7 +654,15 @@ function upqHtml(){return UPQ.map((u,i)=>{const p=u.p;
   return '<div class="fbox'+(u.done?' ok':'')+'"><b>'+esc(u.name)+'</b>'+(u.done?' <span class="pill r">บันทึกแล้ว</span>':'')+'<div class="mini">'+sum+'</div>'+
     (p.issues||[]).map(x=>'<div class="msg '+(lv[x.lv]||'in')+'">'+esc(x.t)+'</div>').join('')+
     (p.mapped?'<div class="msg in">อ่านตามคอลัมน์ที่เลือกเอง</div>':'')+
-    (!u.done&&u.ok?'<button class="btn s" style="margin-top:8px" onclick="saveOne('+i+')">บันทึกไฟล์นี้</button>':'')+(!u.done&&u.wb?' <button class="btn s gh" style="margin-top:8px" onclick="mapEdit('+i+')">เลือกคอลัมน์เอง</button>':'')+(u.res?'<div class="msg ok">'+esc(u.res)+'</div>':'')+'</div>'}).join('')}
+    (!u.done&&u.need?needHtml(u.need,i):!u.done&&u.ok?'<button class="btn s" style="margin-top:8px" onclick="saveOne('+i+')">บันทึกไฟล์นี้</button>':'')+(!u.done&&u.wb&&p.kind!=='SMT'?' <button class="btn s gh" style="margin-top:8px" onclick="mapEdit('+i+')">เลือกคอลัมน์เอง</button>':'')+(u.res?'<div class="msg ok">'+esc(u.res)+'</div>':'')+'</div>'}).join('')}
+/** เซิร์ฟเวอร์ถามกลับ: นำเข้าแล้วรายการเดิมจะหาย (ยังไม่ได้เขียนอะไร) */
+function needHtml(n,i){return '<div class="msg er"><b>ยังไม่บันทึก — นำเข้าไฟล์นี้แล้วข้อมูลเดิมจะหาย '+b0(n.lostN)+' รายการ</b><br>'+(n.kind==='SMT'?'ช่วงโอนวันที่ '+dTh(n.from)+' ถึง '+dTh(n.to):'เลขที่เอกสาร '+esc(n.docNo))+
+  '<br>เดิม '+b0(n.oldN)+' รายการ '+b2(n.oldSum)+' บาท → ไฟล์ใหม่ '+b0(n.newN)+' รายการ '+b2(n.newSum)+' บาท'+(n.goneFunds&&n.goneFunds.length?'<br>กองทุนที่ไม่มีในไฟล์ใหม่: '+n.goneFunds.map(esc).join(', ')+' (ไฟล์นี้อาจกรองไว้บางกองทุน)':'')+
+  '</div><div class="row" style="margin-top:8px"><button class="btn s gh" onclick="UPQ.splice('+i+',1);render()">ไม่นำเข้าไฟล์นี้</button><button class="btn d" onclick="saveOne('+i+',true)">ยืนยันแทนที่ข้อมูลเดิม</button></div>'}
+/** ไฟล์ SMT ต้องเป็นของโรงพยาบาลเรา (เซิร์ฟเวอร์ตรวจซ้ำอีกชั้น) */
+function chkHosp(p){if(p.kind!=='SMT')return;const own=(D&&D.settings&&D.settings.HCODE)||'11166';
+  if(!p.hcode)p.issues.push({lv:'er',t:'ไม่พบรหัสหน่วยบริการในหัวรายงาน — ใช้ไฟล์จากปุ่ม Export Excel ของหน้า SMT โดยไม่ลบแถวหัวรายงาน'});
+  else if(p.hcode!==own)p.issues.push({lv:'er',t:'ไฟล์นี้เป็นของหน่วยบริการ '+p.hcode+' ไม่ใช่ '+own+' — นำเข้าไม่ได้'})}
 // ไฟล์จาก e-Claim/สปสช. หลายไฟล์บอกขนาดตาราง (dimension) ไว้แค่ส่วนหัว ทำให้อ่านไม่เห็นแถวข้อมูล → คำนวณขนาดจริงจากทุกเซลล์
 function fixRef(ws){let r=-1,c=-1;for(const k in ws){if(k[0]==='!')continue;const a=XLSX.utils.decode_cell(k);if(a.r>r)r=a.r;if(a.c>c)c=a.c}if(r>=0)ws['!ref']=XLSX.utils.encode_range({s:{r:0,c:0},e:{r:r,c:c}});return ws}
 function sheetRows(wb){const o={SheetNames:wb.SheetNames.slice(),Sheets:{}};wb.SheetNames.forEach(n=>o.Sheets[n]={__rows:XLSX.utils.sheet_to_json(fixRef(wb.Sheets[n]),{header:1,raw:true,defval:''})});return o}
@@ -606,7 +671,7 @@ function readFiles(fl){
     const fr=new FileReader();fr.onload=()=>{try{const wb=XLSX.read(new Uint8Array(fr.result),{type:'array'});const p=FT.parse(sheetRows(wb),file.name);
       const W=sheetRows(wb);u.wb=W;
       if(!p.kind||(p.kind==='REP'&&!p.items.length)){const sv=mapSaved(W);u.map=sv||FT.mapGuess(W);if(sv)mapApply(UPQ.indexOf(u),true)}
-      else{p.file=file.name;u.p=p;u.ok=!(p.issues||[]).some(x=>x.lv==='er')}}catch(e){u.err='อ่านไฟล์ไม่ได้: '+em(e)}render()};
+      else{p.file=file.name;chkHosp(p);u.p=p;u.ok=!(p.issues||[]).some(x=>x.lv==='er')}}catch(e){u.err='อ่านไฟล์ไม่ได้: '+em(e)}render()};
     fr.onerror=()=>{u.err='อ่านไฟล์ไม่ได้';render()};fr.readAsArrayBuffer(file)});
   render();
 }
@@ -636,8 +701,8 @@ function mapApply(i,auto){const u=UPQ[i],p=FT.parseMapped(u.wb,u.name,u.map);p.f
   if(u.ok&&!auto)api('saveMap',[TOKEN,FT.mapSig(u.wb,u.map),u.map]).then(r=>{if(D)D.maps=r.maps}).catch(e=>toast(e.message));
   if(!auto)render()}
 function mapEdit(i){const u=UPQ[i];if(!u.map)u.map=FT.mapGuess(u.wb);if(u.p&&u.p.fund&&!u.map.fund)u.map.fund=u.p.fund;u.p=null;u.ok=false;render()}
-function saveOne(i){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY]).then(r=>{u.done=1;u.wb=null;const x=r.result;const ys=[...new Set((u.p.kind==='STM'?[u.p.period]:u.p.months||[]).filter(Boolean).map(FT.fy))].filter(y=>y&&y!==FY);u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'')+(ys.length?' · ข้อมูลอยู่ในปีงบ '+ys.join(', ')+' เลือกปีงบที่มุมบนเพื่อดู':'');render()}).catch(e=>{toast(e.message)})}
-async function saveAll(){for(let i=0;i<UPQ.length;i++){const u=UPQ[i];if(u.p&&u.ok&&!u.done){try{await saveOne(i)}catch(e){break}}}}
+function saveOne(i,yes){const u=UPQ[i];return api('importFile',[TOKEN,u.p,FY,yes===true]).then(r=>{if(r.needConfirm){u.need=r.needConfirm;render();return}u.need=null;u.done=1;u.wb=null;const x=r.result;const ys=[...new Set((u.p.kind==='STM'?[u.p.period]:u.p.months||[]).filter(Boolean).map(FT.fy))].filter(y=>y&&y!==FY);u.res='บันทึกแล้ว '+b0(x.n)+' รายการ'+(x.replaced?' (แทนที่ข้อมูลเดิม '+b0(x.replaced)+')':'')+(ys.length?' · ข้อมูลอยู่ในปีงบ '+ys.join(', ')+' เลือกปีงบที่มุมบนเพื่อดู':'');render()}).catch(e=>{toast(e.message)})}
+async function saveAll(){for(let i=0;i<UPQ.length;i++){const u=UPQ[i];if(u.p&&u.ok&&!u.done&&!u.need){try{await saveOne(i)}catch(e){break}}}}
 function procDrive(){api('processDriveNow',[TOKEN,FY]).then(r=>{const x=r.report;toast('สำเร็จ '+x.processed.length+' ไฟล์'+(x.errors.length?' · ไม่สำเร็จ '+x.errors.length:''));render()}).catch(e=>msgEl('drm',e.message))}
 
 /* ===================== หน้า: บันทึกเอง ===================== */
@@ -656,8 +721,11 @@ function pManual(){
       (ad?'<td style="white-space:nowrap"><button class="btn s" onclick="EDM='+q(x.id)+';render();scrollTo(0,0)">แก้</button> <button class="btn d" onclick="delMan('+q(x.id)+')">ลบ</button></td>':'')+'</tr>').join('')+'</tbody></table></div></div>';
   $('page').innerHTML=h;
 }
+/** รหัสกันบันทึกซ้ำ: เนื้อหาเดิมที่ยังไม่สำเร็จใช้รหัสเดิม (เน็ตหลุดแล้วกดใหม่ เซิร์ฟเวอร์ไม่บันทึกซ้ำ) */
+let MCID={k:'',id:''};
+function manCid(m){const k=JSON.stringify(m);if(MCID.k!==k)MCID={k,id:Date.now().toString(36)+Math.random().toString(36).slice(2,12)};return MCID.id}
 function saveMan(){const m={month:$('mm').value,code:$('mc').value,desc:$('md').value,note:$('mn').value,claim:$('mcl').value,recv:$('mr').value};
-  (EDM?api('updateManual',[TOKEN,EDM,m,FY]):api('addManual',[TOKEN,m,FY])).then(()=>{EDM=null;toast('บันทึกแล้ว');render()}).catch(e=>msgEl('mmsg',e.message))}
+  (EDM?api('updateManual',[TOKEN,EDM,m,FY]):api('addManual',[TOKEN,Object.assign({},m,{cid:manCid(m)}),FY])).then(r=>{EDM=null;MCID={k:'',id:''};toast(r.duplicate?'รายการนี้บันทึกไว้แล้ว ไม่บันทึกซ้ำ':'บันทึกแล้ว');render()}).catch(e=>msgEl('mmsg',e.message))}
 function delMan(id){if(confirm('ลบรายการนี้?'))api('deleteManual',[TOKEN,id,FY]).then(()=>render()).catch(e=>toast(e.message))}
 
 /* ===================== หน้า: ประวัติไฟล์ ===================== */
@@ -672,7 +740,7 @@ function delFile(id,n){if(confirm('ลบข้อมูลจากไฟล์
 /* ===================== หน้า: กองทุน หน่วยงาน เป้า ===================== */
 function pSetup(){
   const tg={};D.plans.filter(p=>p.fy===FY).forEach(p=>tg[p.code]=p.target);
-  let h='<div class="card"><h3>กองทุน และเป้ารายได้ปีงบ '+FY+'</h3><p class="sub">กองทุนใหม่เพิ่มเองเมื่อนำเข้าไฟล์ · “นับรายได้” auto = STM + รอโอน + บันทึกเอง (แนะนำ) · REP = ยอดชดเชยตาม REP (อาจนับซ้ำกับ STM) · กดบันทึกทีละแถว</p><div class="scroll h"><table><thead><tr><th>รหัส</th><th>ชื่อ</th><th>กลุ่มสิทธิ</th><th>หน่วยงาน</th><th>นับรายได้</th><th>ใช้</th><th class="n">เป้าปีงบ '+FY+' (บาท)</th><th></th></tr></thead><tbody>'+
+  let h='<div class="card"><h3>กองทุน และเป้ารายได้ปีงบ '+FY+'</h3><p class="sub">กองทุนใหม่เพิ่มเองเมื่อนำเข้าไฟล์ · “นับรายได้” auto = STM + โอนแล้วตาม SMT + รอโอน + บันทึกเอง (แนะนำ) · REP = ยอดชดเชยตาม REP (อาจนับซ้ำกับ STM) · กดบันทึกทีละแถว</p><div class="scroll h"><table><thead><tr><th>รหัส</th><th>ชื่อ</th><th>กลุ่มสิทธิ</th><th>หน่วยงาน</th><th>นับรายได้</th><th>ใช้</th><th class="n">เป้าปีงบ '+FY+' (บาท)</th><th></th></tr></thead><tbody>'+
     D.funds.map((f,i)=>'<tr><td><b>'+esc(f.code)+'</b></td><td><input id="fn'+i+'" value="'+esc(f.name)+'"></td><td><input id="fg'+i+'" value="'+esc(f.group)+'" style="width:110px"></td><td><select id="fu'+i+'">'+opt(D.units,f.unit,'—')+'</select></td><td><select id="fb'+i+'">'+opt(['auto','STM','REP','บันทึกเอง'],f.basis)+'</select></td><td><input type="checkbox" id="fa'+i+'"'+(f.active?' checked':'')+' style="width:auto"></td><td><input id="ft'+i+'" type="number" value="'+(tg[f.code]||'')+'" style="width:130px"></td><td style="white-space:nowrap"><button class="btn s" onclick="saveF('+i+')">บันทึก</button> <button class="btn d" onclick="delF('+q(f.code)+')">ลบ</button></td></tr>').join('')+
     '</tbody></table></div><div class="tools" style="margin-top:12px"><input id="nfc" placeholder="รหัสกองทุนใหม่ เช่น SSS-OP" style="flex:1 1 160px"><input id="nfn" placeholder="ชื่อ" style="flex:1 1 200px"><button class="btn s" onclick="addF()">+ เพิ่มกองทุน</button></div><div id="fm"></div></div>';
   h+='<div class="card"><h3>หน่วยงาน</h3><p class="sub">บรรทัดละ 1 หน่วยงาน (เรียงตามลำดับที่แสดง)</p><textarea id="un" rows="8">'+esc(D.units.join('\n'))+'</textarea><button class="btn s" style="margin-top:8px" onclick="saveU()">บันทึกหน่วยงาน</button></div>';
