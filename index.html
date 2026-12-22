@@ -121,7 +121,7 @@ td input,td select{padding:5px 6px;font-size:14px}
 <script src="parse.js"></script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.6.0';
+const VERSION='v1.6.1';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycbwUFyKu8J6RnMCEE_NDEQeUsrp8hTi7kp9-JIGwYui5gok5ihkFWm1nspIECZ9ophya/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',FY=0,CH={},UPQ=[],NPF={fund:'',code:'',q:''},RCF='wait',SMF='yoy';
@@ -376,8 +376,16 @@ function pRecon(){
 
 /* ===================== หน้า: เงินโอนจริง (SMT) ===================== */
 function smtRows(){if(!D.smt||!D.smt.rows)return [];const c=D.smt.cols;return D.smt.rows.map(r=>{const o={};c.forEach((k,i)=>o[k]=r[i]);return o})}
+/** จับคู่ยอดรอหักกลบกับการหักจริงภายหลัง (งวดเดียวกัน กองทุนเดียวกัน ยอดเท่ากัน หักวันเดียวกันหรือหลังจากนั้น) · ใส่ x.waitDone = วันที่หัก */
+function smtWaitMatch(all){
+  const used=new Set(),ded=all.filter(x=>x.deduct>0).sort((a,b)=>a.date.localeCompare(b.date));
+  all.filter(x=>x.wait>0).sort((a,b)=>a.date.localeCompare(b.date)).forEach(w=>{
+    const d=ded.find(d=>!used.has(d)&&d.key===w.key&&d.fund===w.fund&&d.date>=w.date&&Math.abs(d.deduct-w.wait)<0.01);
+    if(d){used.add(d);w.waitDone=d.date;d.fromWait=w.date}});
+  return all;
+}
 function pSmt(){
-  const all=smtRows(),L=all.filter(x=>FT.fy(String(x.date).slice(0,7))===FY);
+  const all=smtWaitMatch(smtRows()),L=all.filter(x=>FT.fy(String(x.date).slice(0,7))===FY);
   const how='<ol class="ins"><li>เปิดเว็บ smt.nhso.go.th › รายงานการโอนเงินงบกองทุน (ไม่ต้อง login)</li><li>กด “ค้นหาหน่วยบริการ” ใส่รหัส 11166 เลือกปีงบและช่วงวันที่ แล้วกดค้นหา</li><li>กด Export Excel แล้วนำไฟล์เข้าที่หน้า “นำเข้าไฟล์” · นำเข้าช่วงวันที่เดิมซ้ำได้ ระบบแทนที่ข้อมูลช่วงนั้นให้</li></ol>';
   if(!all.length){$('page').innerHTML='<div class="card"><h3>ยังไม่มีข้อมูลเงินโอนจาก SMT</h3><p class="sub">ข้อมูลนี้ไม่ดึงเอง ดาวน์โหลดเมื่ออยากดูแล้วนำเข้า</p>'+how+'<button class="btn s" onclick="go(\'upload\')">ไปหน้านำเข้าไฟล์</button></div>';return}
   const sm=(a,k)=>r2(a.reduce((s,x)=>s+(typeof k==='function'?k(x):(+x[k]||0)),0));
@@ -396,7 +404,7 @@ function pSmt(){
     kpi('ยอดตามงวด',mb(sm(L,'amt'))+'<small>ล้าน</small>','ก่อนชะลอ/หัก')+
     kpi('ชะลอการโอน',b2(sm(L,'hold'))+'<small>บาท</small>',L.filter(x=>x.hold).length+' รายการ')+
     kpi('หักจากยอดโอน',b2(sm(L,'deduct'))+'<small>บาท</small>',L.filter(x=>x.deduct).length+' รายการ')+
-    kpi('เงินรอหักกลบ',b2(sm(L,'wait'))+'<small>บาท</small>',L.filter(x=>x.wait).length+' รายการ')+'</div>';
+    kpi('เงินรอหักกลบ (ยังไม่หัก)',b2(sm(L,x=>x.waitDone?0:x.wait))+'<small>บาท</small>',L.filter(x=>x.wait&&!x.waitDone).length+' รายการ'+(L.some(x=>x.waitDone)?' · หักแล้ว '+L.filter(x=>x.waitDone).length+' รายการ '+b2(sm(L,x=>x.waitDone?x.wait:0))+' บาท':''))+'</div>';
   const tabs=[['yoy','เทียบ 3 ปี / คาดการณ์'],['match','เทียบงวด STM/REP'],['none','ยังไม่เห็นเงินโอน'],['nomatch','SMT ไม่มีในระบบ'],['follow','ชะลอ / หัก / รอหักกลบ'],['fund','รายกองทุน'],['list','รายการโอนทั้งหมด']];
   h+='<div class="card"><div class="seg" style="margin-bottom:10px;flex-wrap:wrap">'+tabs.map(([k,l])=>'<button class="'+(SMF===k?'on':'')+'" onclick="SMF=\''+k+'\';render()">'+l+'</button>').join('')+'</div>';
   const tb=(head,list,row,note)=>(note?'<p class="sub">'+note+'</p>':'')+'<div class="scroll h"><table><thead><tr>'+head+'</tr></thead><tbody>'+(list.length?list.slice(0,800).map(x=>'<tr>'+row(x)+'</tr>').join(''):'<tr><td colspan="9" class="hint">ไม่มีรายการ</td></tr>')+'</tbody></table></div>'+(list.length>800?'<p class="hint">แสดง 800 รายการแรก</p>':'');
@@ -408,12 +416,12 @@ function pSmt(){
   else if(SMF==='none')h+=tb(mhead,none.sort((a,b)=>(a.per||'').localeCompare(b.per||'')),mrow,'งวดที่มี STM/REP ในระบบแต่ยังไม่พบในไฟล์ SMT ที่นำเข้า — ถ้าข้อมูล SMT ยังไม่ครอบคลุมช่วงวันที่โอน ให้ดาวน์โหลดเพิ่ม');
   else if(SMF==='nomatch')h+=tb('<th>เลขงวด SMT</th><th>กองทุน</th><th class="n">ได้จริง</th><th>โอนล่าสุด</th>',nomatch.sort((a,b)=>b.got-a.got),x=>'<td>'+esc(x.key)+'</td><td>'+esc(x.fund)+'</td><td class="n">'+b2(x.got)+'</td><td>'+dTh(x.last)+'</td>','เงินที่โอนมาแล้วแต่ยังไม่มีไฟล์ STM/REP ของงวดนั้นในระบบ (เช่น เงินจัดสรรล่วงหน้า หรือยังไม่ได้นำเข้าไฟล์)');
   else if(SMF==='yoy'){h+=smtYoy(all,last);$('page').innerHTML=h+'</div><div class="card"><h3>อัปเดตข้อมูล SMT</h3>'+how+'</div>';smtYoyChart();return}
-  else if(SMF==='fund'){const G={};L.forEach(x=>{const o=G[x.fund]=G[x.fund]||{fund:x.fund,n:0,amt:0,hold:0,deduct:0,wait:0,net:0};o.n++;['amt','hold','deduct','wait','net'].forEach(k=>o[k]+=x[k])});
-    h+=tb('<th>กองทุน</th><th class="n">รายการ</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ</th><th class="n">หัก</th><th class="n">รอหักกลบ</th><th class="n">เข้าบัญชี</th>',Object.values(G).sort((a,b)=>b.net-a.net),x=>'<td>'+esc(x.fund)+'</td><td class="n">'+x.n+'</td><td class="n">'+b2(x.amt)+'</td><td class="n">'+b2(x.hold)+'</td><td class="n">'+b2(x.deduct)+'</td><td class="n">'+b2(x.wait)+'</td><td class="n">'+b2(x.net)+'</td>')}
+  else if(SMF==='fund'){const G={};L.forEach(x=>{const o=G[x.fund]=G[x.fund]||{fund:x.fund,n:0,amt:0,hold:0,deduct:0,wait:0,net:0};o.n++;['amt','hold','deduct','net'].forEach(k=>o[k]+=x[k]);if(!x.waitDone)o.wait+=x.wait});
+    h+=tb('<th>กองทุน</th><th class="n">รายการ</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ</th><th class="n">หัก</th><th class="n">รอหักกลบ (ยังไม่หัก)</th><th class="n">เข้าบัญชี</th>',Object.values(G).sort((a,b)=>b.net-a.net),x=>'<td>'+esc(x.fund)+'</td><td class="n">'+x.n+'</td><td class="n">'+b2(x.amt)+'</td><td class="n">'+b2(x.hold)+'</td><td class="n">'+b2(x.deduct)+'</td><td class="n">'+b2(x.wait)+'</td><td class="n">'+b2(x.net)+'</td>')}
   else{const list=(SMF==='follow'?follow:L).slice().sort((a,b)=>b.date.localeCompare(a.date));
     h+=tb('<th>วันที่โอน</th><th>Batch</th><th>งวด/เลขที่เบิกจ่าย</th><th>กองทุน</th><th class="n">ยอดตามงวด</th><th class="n">ชะลอ</th><th class="n">หัก</th><th class="n">รอหักกลบ</th><th class="n">คงเหลือ</th>',list,
-      x=>'<td>'+dTh(x.date)+'</td><td>'+esc(x.batch)+'</td><td>'+esc(x.doc)+'</td><td>'+esc(x.fund)+'<div class="mini">'+esc(x.sub)+'</div></td><td class="n">'+b2(x.amt)+'</td><td class="n">'+(x.hold?b2(x.hold):'')+'</td><td class="n">'+(x.deduct?b2(x.deduct):'')+'</td><td class="n">'+(x.wait?b2(x.wait):'')+'</td><td class="n'+(x.net<0?' neg':'')+'">'+b2(x.net)+'</td>',
-      SMF==='follow'?'เงินที่ถูกชะลอ ถูกหัก หรือรอหักกลบ — ดูรายละเอียดหรือสอบถามผู้รับผิดชอบที่หน้า SMT (คอลัมน์ รายละเอียดการโอนเงิน)':'')}
+      x=>'<td>'+dTh(x.date)+'</td><td>'+esc(x.batch)+'</td><td>'+esc(x.doc)+'</td><td>'+esc(x.fund)+'<div class="mini">'+esc(x.sub)+'</div></td><td class="n">'+b2(x.amt)+'</td><td class="n">'+(x.hold?b2(x.hold):'')+'</td><td class="n">'+(x.deduct?b2(x.deduct)+(x.fromWait?'<div class="mini">หักยอดที่รอเมื่อ '+dTh(x.fromWait)+'</div>':''):'')+'</td><td class="n">'+(x.wait?(x.waitDone?'<s class="mini">'+b2(x.wait)+'</s><div><span class="pill r">หักแล้ว '+dTh(x.waitDone)+'</span></div>':b2(x.wait)):'')+'</td><td class="n'+(x.net<0?' neg':'')+'">'+b2(x.net)+'</td>',
+      SMF==='follow'?'เงินที่ถูกชะลอ ถูกหัก หรือรอหักกลบ · ยอดรอหักกลบที่ภายหลังถูกหักจริง (งวด กองทุน และยอดตรงกัน) ขึ้นว่า “หักแล้ว” และไม่นับในการ์ดเงินรอหักกลบ — ดูรายละเอียดหรือสอบถามผู้รับผิดชอบที่หน้า SMT (คอลัมน์ รายละเอียดการโอนเงิน)':'')}
   h+='</div><div class="card"><h3>อัปเดตข้อมูล SMT</h3>'+how+'</div>';
   $('page').innerHTML=h;
 }
